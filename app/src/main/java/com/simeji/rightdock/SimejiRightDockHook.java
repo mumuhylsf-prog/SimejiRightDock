@@ -293,7 +293,78 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        log("Hooked SimejiKeyboardView.setKeyboard & onTouchEvent successfully.");
+        // 3. Hook Keyboard.changeShiftKeys(boolean) & SimejiKeyboardView.invalidateShiftChange()
+        //    so dynamic key swaps (e.g. ^_^ -> ゛゜小 while composing, or EN shift) redraw immediately.
+        Class<?> kbdClass = XposedHelpers.findClassIfExists(CLS_KEYBOARD, cl);
+        if (kbdClass != null) {
+            XposedHelpers.findAndHookMethod(
+                    kbdClass,
+                    "changeShiftKeys",
+                    boolean.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!isDualActive) {
+                                return;
+                            }
+                            Object keyboard = param.thisObject;
+                            List<Object> keys = getActiveKeyList(keyboard);
+                            if (keys != null) {
+                                for (Object k : keys) {
+                                    resetKeyHelp(k, cl, false);
+                                }
+                            }
+                            View kbdView = activeKbdViewRef.get();
+                            if (kbdView != null) {
+                                try {
+                                    XposedHelpers.callMethod(kbdView, "invalidateAllKeys");
+                                } catch (Throwable ignored) {
+                                    kbdView.invalidate();
+                                }
+                            }
+                            logDebug("Keyboard.changeShiftKeys(" + param.args[0] + ") -> refreshed all key draw helpers");
+                        }
+                    });
+        }
+
+        XposedHelpers.findAndHookMethod(
+                kbdViewClass,
+                "invalidateShiftChange",
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isDualActive) {
+                            return;
+                        }
+                        View kbdView = (View) param.thisObject;
+                        try {
+                            Object[] keys = (Object[]) XposedHelpers.callMethod(kbdView, "getKeys");
+                            if (keys != null) {
+                                for (Object k : keys) {
+                                    if (k != null) {
+                                        resetKeyHelp(k, cl, false);
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!isDualActive) {
+                            return;
+                        }
+                        View kbdView = (View) param.thisObject;
+                        try {
+                            XposedHelpers.callMethod(kbdView, "invalidateAllKeys");
+                        } catch (Throwable ignored) {
+                            kbdView.invalidate();
+                        }
+                    }
+                });
+
+        log("Hooked SimejiKeyboardView.setKeyboard, onTouchEvent & ShiftChange successfully.");
     }
 
     private void hookPaintTextSize() {
@@ -706,11 +777,11 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        // Subtle pure-swap ⇄ pill at top-right edge of Simeji's toolbar (ONLY swaps sides, never triggers 123!)
-        updatePureSwapButton(ims, inputFrame);
+        // Subtle pure-swap ⇄ pill anchored to Simeji's own top-right toolbar (NOT the top of the screen!)
+        updatePureSwapButton(ims, inputFrame, simejiInputView);
     }
 
-    private void updatePureSwapButton(InputMethodService ims, FrameLayout inputFrame) {
+    private void updatePureSwapButton(InputMethodService ims, FrameLayout inputFrame, View simejiInputView) {
         View existing = inputFrame.findViewWithTag(SWAP_BTN_TAG);
         if (!isDualActive || !config.showSwapButton) {
             if (existing != null) {
@@ -718,37 +789,54 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
             return;
         }
-        if (existing != null) {
-            existing.bringToFront();
-            return;
+
+        TextView swapBtn;
+        if (existing instanceof TextView) {
+            swapBtn = (TextView) existing;
+        } else {
+            swapBtn = new TextView(ims);
+            swapBtn.setTag(SWAP_BTN_TAG);
+            swapBtn.setText("⇄");
+            swapBtn.setTextColor(Color.parseColor("#8BC34A"));
+            swapBtn.setTextSize(15f);
+            swapBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            swapBtn.setGravity(Gravity.CENTER);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#CC2A2A2A"));
+            bg.setCornerRadius(dpToPx(ims, 14));
+            bg.setStroke(dpToPx(ims, 1), Color.parseColor("#558BC34A"));
+            swapBtn.setBackground(bg);
+
+            swapBtn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                // Pure swap ONLY — does NOT trigger 123 mode change!
+                kanaOnRight = !kanaOnRight;
+                reapplyActiveKeyboard();
+            });
+
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    dpToPx(ims, 36), dpToPx(ims, 28), Gravity.BOTTOM | Gravity.END);
+            lp.rightMargin = dpToPx(ims, 14);
+            lp.bottomMargin = dpToPx(ims, 260);
+            inputFrame.addView(swapBtn, lp);
         }
 
-        TextView swapBtn = new TextView(ims);
-        swapBtn.setTag(SWAP_BTN_TAG);
-        swapBtn.setText("⇄");
-        swapBtn.setTextColor(Color.parseColor("#8BC34A"));
-        swapBtn.setTextSize(15f);
-        swapBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        swapBtn.setGravity(Gravity.CENTER);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#CC2A2A2A"));
-        bg.setCornerRadius(dpToPx(ims, 14));
-        bg.setStroke(dpToPx(ims, 1), Color.parseColor("#448BC34A"));
-        swapBtn.setBackground(bg);
-
-        swapBtn.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-            // Pure swap ONLY — does NOT trigger 123 mode change!
-            kanaOnRight = !kanaOnRight;
-            reapplyActiveKeyboard();
-        });
-
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                dpToPx(ims, 34), dpToPx(ims, 28), Gravity.TOP | Gravity.END);
-        lp.topMargin = dpToPx(ims, 6);
-        lp.rightMargin = dpToPx(ims, 52);
-        inputFrame.addView(swapBtn, lp);
+        if (simejiInputView != null) {
+            Runnable syncPos = () -> {
+                int h = simejiInputView.getHeight();
+                if (h > dpToPx(ims, 60)) {
+                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) swapBtn.getLayoutParams();
+                    int desiredBottom = Math.max(0, h - dpToPx(ims, 36));
+                    if (lp.bottomMargin != desiredBottom) {
+                        lp.bottomMargin = desiredBottom;
+                        swapBtn.setLayoutParams(lp);
+                    }
+                }
+            };
+            syncPos.run();
+            simejiInputView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncPos.run());
+        }
         swapBtn.bringToFront();
     }
 
