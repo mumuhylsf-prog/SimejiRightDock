@@ -130,6 +130,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile Object[][] cachedNumCenterKeys = null;
     private static volatile boolean preloadedNumTried = false;
     private static volatile Object cachedKanaReplaceTable = null;
+    private static volatile Object cachedTemplateRow = null;
+    private static volatile int cachedTemplateE2 = 0;
+    private static volatile int cachedTemplateF2 = 0;
 
     private static volatile Object pressedCompanionKey = null;
     private static volatile Object activeNativePetals = null; // a$a[]
@@ -156,7 +159,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.0.5 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.0.6 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -396,7 +399,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.0.5: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.0.6: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -909,6 +912,22 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private Object buildNativePetalsFromSkin(View kbdView, Object compKey, String[] flickChars, ClassLoader cl) {
         try {
             Object templateRow = findTemplatePetalRow(kbdView);
+            int e2 = 0;
+            int f2 = 0;
+            if (templateRow != null) {
+                try {
+                    e2 = XposedHelpers.getIntField(kbdView, "e2");
+                    f2 = XposedHelpers.getIntField(kbdView, "f2");
+                    cachedTemplateRow = templateRow;
+                    cachedTemplateE2 = e2;
+                    cachedTemplateF2 = f2;
+                } catch (Throwable ignored) {
+                }
+            } else if (cachedTemplateRow != null) {
+                templateRow = cachedTemplateRow;
+                e2 = cachedTemplateE2;
+                f2 = cachedTemplateF2;
+            }
             if (templateRow == null) {
                 log("buildNativePetalsFromSkin: no templateRow in g2");
                 return null;
@@ -916,8 +935,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             int deltaX = 0;
             int deltaY = 0;
             try {
-                int e2 = XposedHelpers.getIntField(kbdView, "e2");
-                int f2 = XposedHelpers.getIntField(kbdView, "f2");
                 Object tmplLeft = Array.getLength(templateRow) > 1 ? Array.get(templateRow, 1) : null;
                 if (tmplLeft != null) {
                     int refCx = XposedHelpers.getIntField(tmplLeft, "a") + e2;
@@ -1168,52 +1185,42 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     }
 
     private void ensureHiraganaConverterMode(ClassLoader cl) {
+        InputMethodService ims = activeImsRef.get();
+        if (ims == null) {
+            return;
+        }
         try {
-            Class<?> f2bCls = XposedHelpers.findClassIfExists("F2.b", cl);
-            if (f2bCls == null) {
-                return;
-            }
-            Object engine = XposedHelpers.getStaticObjectField(f2bCls, "b");
-            if (engine == null) {
-                return;
-            }
-            try {
-                XposedHelpers.setBooleanField(engine, "mDirectInputMode", false);
-            } catch (Throwable ignored) {
-            }
-            try {
-                XposedHelpers.callMethod(engine, "changeEngineMode", 0); // ENGINE_MODE_DEFAULT (Hiragana mConverterJAJP)
-            } catch (Throwable ignored) {
-            }
+            XposedHelpers.setBooleanField(ims, "mDirectInputMode", false);
         } catch (Throwable ignored) {
+        }
+        try {
+            // Switch OpenWnnJAJP's dictionary engine directly to ENGINE_MODE_DEFAULT (0 = Hiragana mConverterJAJP)
+            XposedHelpers.callMethod(ims, "changeEngineMode", 0);
+        } catch (Throwable t) {
+            log("changeEngineMode(0) on IMS error: " + t);
         }
     }
 
     private boolean dispatchNativeDakutenOrKaomoji(View kbdView, ClassLoader cl) {
         try {
-            Class<?> f2bCls = XposedHelpers.findClassIfExists("F2.b", cl);
+            InputMethodService ims = activeImsRef.get();
             Class<?> eventCls = XposedHelpers.findClassIfExists("jp.co.omronsoft.openwnn.OpenWnnEvent", cl);
-            if (f2bCls == null || eventCls == null) {
-                log("dispatchNativeDakutenOrKaomoji: F2.b or OpenWnnEvent not found");
-                return false;
-            }
-            Object engine = XposedHelpers.getStaticObjectField(f2bCls, "b");
-            if (engine == null) {
-                log("dispatchNativeDakutenOrKaomoji: engine is null");
+            if (ims == null || eventCls == null) {
+                log("dispatchNativeDakutenOrKaomoji: ims or OpenWnnEvent is null");
                 return false;
             }
 
-            // Check whether OpenWnn currently has composing text in LAYER0 or LAYER1
+            // Check whether OpenWnnSimeji (activeImsRef) currently has composing text in LAYER0 or LAYER1
             int size0 = 0;
             int size1 = 0;
             try {
-                Object composingText = XposedHelpers.getObjectField(engine, "mComposingText");
+                Object composingText = XposedHelpers.getObjectField(ims, "mComposingText");
                 if (composingText != null) {
                     size0 = (Integer) XposedHelpers.callMethod(composingText, "size", 0);
                     size1 = (Integer) XposedHelpers.callMethod(composingText, "size", 1);
                 }
             } catch (Throwable t) {
-                log("mComposingText inspect error: " + t);
+                log("mComposingText inspect on IMS error: " + t);
             }
 
             boolean hasComposing = (size0 > 0 || size1 > 0);
@@ -1225,18 +1232,20 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 }
                 int replaceCode = XposedHelpers.getStaticIntField(eventCls, "REPLACE_CHAR");
                 Object replaceEvent = XposedHelpers.newInstance(eventCls, replaceCode, table);
-                Object handled = XposedHelpers.callMethod(engine, "onEvent", replaceEvent);
+                Object handled = XposedHelpers.callMethod(ims, "onEvent", replaceEvent);
                 triggerImmediateCandidateUpdate(cl);
-                log("dakuten REPLACE_CHAR size0=" + size0 + " size1=" + size1 + " handled=" + handled);
+                log("dakuten REPLACE_CHAR on " + ims.getClass().getSimpleName()
+                        + " size0=" + size0 + " size1=" + size1 + " handled=" + handled);
                 return true;
             }
 
             // Not composing -> open Simeji's native Symbol/Kaomoji panel instead of typing '0'
             int changeModeCode = XposedHelpers.getStaticIntField(eventCls, "CHANGE_MODE");
-            int symbolMode = (Integer) XposedHelpers.callMethod(engine, "OpenWnnJAJP_ENGINE_MODE_SYMBOL");
+            int symbolMode = XposedHelpers.getStaticIntField(ims.getClass(), "ENGINE_MODE_SYMBOL");
             Object modeEvent = XposedHelpers.newInstance(eventCls, changeModeCode, symbolMode);
-            Object handled = XposedHelpers.callMethod(engine, "onEvent", modeEvent);
-            log("kaomoji CHANGE_MODE_SYMBOL size0=" + size0 + " size1=" + size1 + " handled=" + handled);
+            Object handled = XposedHelpers.callMethod(ims, "onEvent", modeEvent);
+            log("kaomoji CHANGE_MODE_SYMBOL on " + ims.getClass().getSimpleName()
+                    + " size0=" + size0 + " size1=" + size1 + " handled=" + handled);
             return true;
         } catch (Throwable t) {
             log("dispatchNativeDakutenOrKaomoji error: " + t);
@@ -1246,22 +1255,20 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
     private void triggerImmediateCandidateUpdate(ClassLoader cl) {
         try {
-            Class<?> f2bCls = XposedHelpers.findClassIfExists("F2.b", cl);
+            InputMethodService ims = activeImsRef.get();
             Class<?> eventCls = XposedHelpers.findClassIfExists("jp.co.omronsoft.openwnn.OpenWnnEvent", cl);
-            if (f2bCls == null || eventCls == null) {
-                return;
-            }
-            Object engine = XposedHelpers.getStaticObjectField(f2bCls, "b");
-            if (engine == null) {
+            if (ims == null) {
                 return;
             }
             try {
-                XposedHelpers.callMethod(engine, "updatePrediction");
+                XposedHelpers.callMethod(ims, "updatePrediction");
             } catch (Throwable ignored) {
             }
-            int updateCode = XposedHelpers.getStaticIntField(eventCls, "UPDATE_CANDIDATE");
-            Object updateEvent = XposedHelpers.newInstance(eventCls, updateCode);
-            XposedHelpers.callMethod(engine, "onEvent", updateEvent);
+            if (eventCls != null) {
+                int updateCode = XposedHelpers.getStaticIntField(eventCls, "UPDATE_CANDIDATE");
+                Object updateEvent = XposedHelpers.newInstance(eventCls, updateCode);
+                XposedHelpers.callMethod(ims, "onEvent", updateEvent);
+            }
         } catch (Throwable ignored) {
         }
     }
