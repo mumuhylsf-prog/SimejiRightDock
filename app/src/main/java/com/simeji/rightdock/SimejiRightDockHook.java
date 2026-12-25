@@ -10,19 +10,25 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.view.Display;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
@@ -61,7 +67,11 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static final String CLS_KEY = "jp.baidu.simeji.keyboard.Keyboard$Key";
     private static final String CLS_SIMEJI_KBD = "jp.baidu.simeji.keyboard.SimejiKeyboard";
     private static final String CLS_SIMEJI_KBD_VIEW = "jp.baidu.simeji.keyboard.SimejiKeyboardView";
+    private static final String CLS_KBD_VIEW_D = "com.adamrocker.android.input.simeji.kbd.d";
     private static final String CLS_KEY_DRAW_HELP = "jp.baidu.simeji.keyboard.SimejiKeyboardView$KeyDrawHelp";
+    /** Fixed 72dp pet/recommend container above toolbar in res/layout/input_main_layout.xml */
+    private static final int ID_UPPER_PET_BAR = 0x7f0a09d5;
+    private static final String FLICK_BUBBLE_TAG = "SIMEJI_COMPANION_FLICK_BUBBLE";
 
     private static final String[] KEY_LIST_FIELDS = {"mKeys", "m2019Keys", "m2019NoPaddingKeys"};
 
@@ -121,6 +131,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile Object pressedCompanionKey = null;
     private static volatile float companionDownX = 0f;
     private static volatile float companionDownY = 0f;
+    private static volatile int lastCompanionFlickDir = -1;
     private static final ThreadLocal<Boolean> IN_INVALIDATE = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     @Override
@@ -421,7 +432,27 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        log("Hooked SimejiKeyboardView, ShiftChange & Invalidate successfully (v2.1.0).");
+        // Hook com.adamrocker.android.input.simeji.kbd.d.setKeyInputStatus(boolean) which Simeji
+        // calls when entering/leaving composing mode (^_^ <-> ゛゜小, 123 <-> カナ, ␣ <-> 変換).
+        Class<?> kbdViewDClass = XposedHelpers.findClassIfExists(CLS_KBD_VIEW_D, cl);
+        if (kbdViewDClass != null) {
+            XposedHelpers.findAndHookMethod(
+                    kbdViewDClass,
+                    "setKeyInputStatus",
+                    boolean.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!isDualActive) {
+                                return;
+                            }
+                            View kbdView = (View) param.thisObject;
+                            syncComposingKeyStateAndRedraw(kbdView, cl);
+                        }
+                    });
+        }
+
+        log("Hooked SimejiKeyboardView, setKeyInputStatus, ShiftChange & Invalidate (v2.2.0).");
     }
 
     private void hookPaintTextSize() {
@@ -625,13 +656,74 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 }
             }
 
+            try {
+                XposedHelpers.setIntField(keyboard, "mDefaultWidth", colW);
+            } catch (Throwable ignored) {
+            }
             XposedHelpers.setObjectField(keyboard, "mGridNeighbors", null);
             try {
                 XposedHelpers.callMethod(keyboard, "computeNearestNeighbors");
             } catch (Throwable ignored) {
             }
+            try {
+                XposedHelpers.callMethod(keyboard, "updateResponedArea");
+            } catch (Throwable ignored) {
+            }
         } catch (Throwable t) {
             log("Error transforming keyboard: " + t);
+        }
+    }
+
+    /**
+     * Syncs icon/label/codes changes made by Simeji's setKeyInputStatus (^_^ -> ゛゜小,
+     * 123 -> カナ, ␣ -> 変換) between mKeys, m2019Keys, and m2019NoPaddingKeys, then redraws.
+     */
+    private void syncComposingKeyStateAndRedraw(View kbdView, ClassLoader cl) {
+        try {
+            Object keyboard = XposedHelpers.callMethod(kbdView, "getKeyboard");
+            if (keyboard == null) {
+                keyboard = activeKeyboardRef.get();
+            }
+            if (keyboard == null) {
+                return;
+            }
+            List<Object> baseList = getKeyListField(keyboard, "mKeys");
+            List<Object> k2019 = getKeyListField(keyboard, "m2019Keys");
+            List<Object> kNoPad = getKeyListField(keyboard, "m2019NoPaddingKeys");
+
+            if (baseList != null && k2019 != null && baseList.size() >= 20 && k2019.size() >= 20) {
+                for (int i = 0; i < 20; i++) {
+                    Object a = baseList.get(i);
+                    Object b = k2019.get(i);
+                    if (a == null || b == null || a == b) {
+                        continue;
+                    }
+                    Drawable iconA = (Drawable) XposedHelpers.getObjectField(a, "icon");
+                    Drawable iconB = (Drawable) XposedHelpers.getObjectField(b, "icon");
+                    CharSequence lblA = (CharSequence) XposedHelpers.getObjectField(a, "label");
+                    CharSequence lblB = (CharSequence) XposedHelpers.getObjectField(b, "label");
+                    boolean iconDiff = iconA != iconB;
+                    boolean lblDiff = (lblA == null ? lblB != null : !lblA.equals(lblB));
+                    if (iconDiff || lblDiff) {
+                        // Copy updated visual state from mKeys -> m2019Keys & m2019NoPaddingKeys
+                        XposedHelpers.setObjectField(b, "icon", iconA);
+                        XposedHelpers.setObjectField(b, "label", lblA);
+                        XposedHelpers.setObjectField(b, "codes", XposedHelpers.getObjectField(a, "codes"));
+                        resetKeyHelp(b, cl, false);
+                        if (kNoPad != null && i < kNoPad.size() && kNoPad.get(i) != null) {
+                            Object c = kNoPad.get(i);
+                            XposedHelpers.setObjectField(c, "icon", iconA);
+                            XposedHelpers.setObjectField(c, "label", lblA);
+                            XposedHelpers.setObjectField(c, "codes", XposedHelpers.getObjectField(a, "codes"));
+                            resetKeyHelp(c, cl, false);
+                        }
+                    }
+                }
+            }
+            resetOriginalKeysHelpOnView(kbdView, cl);
+            XposedHelpers.callMethod(kbdView, "invalidateAllKeys");
+        } catch (Throwable ignored) {
+            kbdView.invalidate();
         }
     }
 
@@ -706,6 +798,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 pressedCompanionKey = hit;
                 companionDownX = ev.getX();
                 companionDownY = ev.getY();
+                lastCompanionFlickDir = 0;
                 kbdView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                 try {
                     XposedHelpers.callMethod(hit, "onPressed");
@@ -713,6 +806,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {
                     kbdView.invalidate();
                 }
+                showCompanionFlickBubble(kbdView, hit, 0);
                 return true;
             }
             return false;
@@ -723,8 +817,21 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             return false;
         }
 
+        if (action == MotionEvent.ACTION_MOVE) {
+            float dx = ev.getX() - companionDownX;
+            float dy = ev.getY() - companionDownY;
+            int dir = computeFlickDirection(dx, dy);
+            if (dir != lastCompanionFlickDir) {
+                lastCompanionFlickDir = dir;
+                showCompanionFlickBubble(kbdView, activeKey, dir);
+            }
+            return true;
+        }
+
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             pressedCompanionKey = null;
+            lastCompanionFlickDir = -1;
+            hideCompanionFlickBubble();
             boolean doCommit = action == MotionEvent.ACTION_UP;
             try {
                 XposedHelpers.callMethod(activeKey, "onReleased", doCommit);
@@ -746,7 +853,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
     /** Returns 0=center, 1=left, 2=up, 3=right, 4=down. */
     private int computeFlickDirection(float dx, float dy) {
-        float threshold = 22f * Math.max(1f, cachedDensity);
+        float threshold = 14f * Math.max(1f, cachedDensity);
         if (Math.hypot(dx, dy) < threshold) {
             return 0;
         }
@@ -754,6 +861,77 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             return dx < 0 ? 1 : 3;
         } else {
             return dy < 0 ? 2 : 4;
+        }
+    }
+
+    private void showCompanionFlickBubble(View kbdView, Object key, int dir) {
+        CompanionKeyMeta meta = COMPANION_KEYS.get(key);
+        InputMethodService ims = activeImsRef.get();
+        if (meta == null || ims == null || ims.getWindow() == null) {
+            return;
+        }
+        View inputFrameView = ims.getWindow().findViewById(android.R.id.inputArea);
+        if (!(inputFrameView instanceof FrameLayout)) {
+            return;
+        }
+        FrameLayout inputFrame = (FrameLayout) inputFrameView;
+        String text = (meta.flickChars != null && dir >= 0 && dir < meta.flickChars.length)
+                ? meta.flickChars[dir]
+                : meta.commitText;
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+
+        TextView bubble = inputFrame.findViewWithTag(FLICK_BUBBLE_TAG);
+        if (bubble == null) {
+            bubble = new TextView(ims);
+            bubble.setTag(FLICK_BUBBLE_TAG);
+            bubble.setTextColor(Color.WHITE);
+            bubble.setTextSize(22f);
+            bubble.setTypeface(Typeface.DEFAULT_BOLD);
+            bubble.setGravity(Gravity.CENTER);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#7CB342"));
+            bg.setCornerRadius(dpToPx(ims, 10));
+            bubble.setBackground(bg);
+            bubble.setElevation(dpToPx(ims, 6));
+            inputFrame.addView(bubble, new FrameLayout.LayoutParams(
+                    dpToPx(ims, 56), dpToPx(ims, 52), Gravity.TOP | Gravity.START));
+        }
+        bubble.setText(text);
+        bubble.setVisibility(View.VISIBLE);
+
+        int[] kbdLoc = new int[2];
+        int[] frameLoc = new int[2];
+        kbdView.getLocationInWindow(kbdLoc);
+        inputFrame.getLocationInWindow(frameLoc);
+
+        int kx = XposedHelpers.getIntField(key, "x");
+        int ky = XposedHelpers.getIntField(key, "y");
+        int kw = XposedHelpers.getIntField(key, "width");
+        int bubbleW = dpToPx(ims, 56);
+        int bubbleH = dpToPx(ims, 52);
+
+        int bx = (kbdLoc[0] - frameLoc[0]) + kbdView.getPaddingLeft() + kx + (kw - bubbleW) / 2;
+        int by = (kbdLoc[1] - frameLoc[1]) + kbdView.getPaddingTop() + ky - bubbleH - dpToPx(ims, 6);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bubble.getLayoutParams();
+        lp.leftMargin = Math.max(0, bx);
+        lp.topMargin = Math.max(0, by);
+        bubble.setLayoutParams(lp);
+        bubble.bringToFront();
+    }
+
+    private void hideCompanionFlickBubble() {
+        InputMethodService ims = activeImsRef.get();
+        if (ims == null || ims.getWindow() == null) {
+            return;
+        }
+        View inputFrameView = ims.getWindow().findViewById(android.R.id.inputArea);
+        if (inputFrameView instanceof FrameLayout) {
+            View bubble = inputFrameView.findViewWithTag(FLICK_BUBBLE_TAG);
+            if (bubble != null) {
+                bubble.setVisibility(View.GONE);
+            }
         }
     }
 
@@ -867,27 +1045,42 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Collapses Simeji's upper floating pet/mascot and AI recommendation strip so the top
-     * toolbar/candidate bar stays a sleek single row instead of two tall rows.
+     * Collapses Simeji's fixed 72dp upper pet/recommend bar (0x7f0a09d5 in input_main_layout.xml)
+     * plus AiGptAnimalIconView & RecommendTipsView so the top bar is a single compact row.
      */
-    private void compressTopBar(View view, int depth) {
-        if (view == null || depth > 6) {
+    private void compressTopBar(View root, int depth) {
+        if (root == null || depth > 12) {
             return;
         }
-        String clsName = view.getClass().getName();
+        if (depth == 0) {
+            View upperBar = root.findViewById(ID_UPPER_PET_BAR);
+            if (upperBar != null) {
+                collapseView(upperBar);
+            }
+        }
+        String clsName = root.getClass().getName();
         if (clsName.contains("AiGptAnimalIconView")
                 || clsName.contains("RecommendTipsView")
                 || clsName.contains("PetView")) {
-            if (view.getVisibility() != View.GONE) {
-                view.setVisibility(View.GONE);
-            }
+            collapseView(root);
             return;
         }
-        if (view instanceof android.view.ViewGroup) {
-            android.view.ViewGroup vg = (android.view.ViewGroup) view;
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 compressTopBar(vg.getChildAt(i), depth + 1);
             }
+        }
+    }
+
+    private void collapseView(View v) {
+        if (v.getVisibility() != View.GONE) {
+            v.setVisibility(View.GONE);
+        }
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp != null && lp.height != 0) {
+            lp.height = 0;
+            v.setLayoutParams(lp);
         }
     }
 
