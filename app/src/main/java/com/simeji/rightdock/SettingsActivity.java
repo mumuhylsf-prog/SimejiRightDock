@@ -101,18 +101,10 @@ public class SettingsActivity extends Activity {
         swapOn123Switch.setOnCheckedChangeListener((btn, checked) ->
                 prefs.edit().putBoolean(PrefsConfig.KEY_SWAP_ON_123, checked).apply());
 
-        Switch swapBtnSwitch = addSwitchRow(
-                root,
-                "顶部显示「⇄」纯交换按钮",
-                "仅交换左右位置，不改变当前输入模式（与 123 键完全独立）",
-                current.showSwapButton);
-        swapBtnSwitch.setOnCheckedChangeListener((btn, checked) ->
-                prefs.edit().putBoolean(PrefsConfig.KEY_SHOW_SWAP_BUTTON, checked).apply());
-
         Switch defaultRightSwitch = addSwitchRow(
                 root,
-                "默认将假名/英语放在右侧",
-                "关闭：左假名 + 右数字；开启：左数字 + 右假名",
+                "交换左右键盘位置（假名/英语放右侧）",
+                "关闭：左假名 + 右数字；开启：左数字 + 右假名（替代原悬浮 ⇄ 按钮，修改后重唤键盘生效）",
                 current.defaultKanaOnRight);
         defaultRightSwitch.setOnCheckedChangeListener((btn, checked) ->
                 prefs.edit().putBoolean(PrefsConfig.KEY_DEFAULT_KANA_ON_RIGHT, checked).apply());

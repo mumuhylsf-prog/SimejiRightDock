@@ -12,7 +12,6 @@ public final class PrefsConfig {
     public static final String KEY_THRESHOLD_DP = "threshold_dp";
     public static final String KEY_DEFAULT_KANA_ON_RIGHT = "default_kana_on_right";
     public static final String KEY_SWAP_ON_123 = "swap_on_123";
-    public static final String KEY_SHOW_SWAP_BUTTON = "show_swap_button";
     public static final String KEY_BLEND_NAV_BAR = "blend_nav_bar";
     public static final String KEY_CORNER_RADIUS_DP = "corner_radius_dp";
     public static final String KEY_FONT_SCALE_PERCENT = "font_scale_percent";
@@ -24,7 +23,6 @@ public final class PrefsConfig {
     /** Default false: Left = Kana/English 3x4, Right = Number 3x4. */
     public static final boolean DEFAULT_KANA_ON_RIGHT = false;
     public static final boolean DEFAULT_SWAP_ON_123 = true;
-    public static final boolean DEFAULT_SHOW_SWAP_BUTTON = true;
     public static final boolean DEFAULT_BLEND_NAV_BAR = true;
     public static final int DEFAULT_CORNER_RADIUS_DP = 16;
     public static final int DEFAULT_FONT_SCALE_PERCENT = 72;
@@ -35,7 +33,6 @@ public final class PrefsConfig {
     public final int thresholdDp;
     public final boolean defaultKanaOnRight;
     public final boolean swapOn123;
-    public final boolean showSwapButton;
     public final boolean blendNavBar;
     public final int cornerRadiusDp;
     public final int fontScalePercent;
@@ -47,7 +44,6 @@ public final class PrefsConfig {
             int thresholdDp,
             boolean defaultKanaOnRight,
             boolean swapOn123,
-            boolean showSwapButton,
             boolean blendNavBar,
             int cornerRadiusDp,
             int fontScalePercent,
@@ -57,7 +53,6 @@ public final class PrefsConfig {
         this.thresholdDp = clamp(thresholdDp, 360, 1200);
         this.defaultKanaOnRight = defaultKanaOnRight;
         this.swapOn123 = swapOn123;
-        this.showSwapButton = showSwapButton;
         this.blendNavBar = blendNavBar;
         this.cornerRadiusDp = clamp(cornerRadiusDp, 0, 28);
         this.fontScalePercent = clamp(fontScalePercent, 45, 110);
@@ -75,7 +70,6 @@ public final class PrefsConfig {
                 DEFAULT_THRESHOLD_DP,
                 DEFAULT_KANA_ON_RIGHT,
                 DEFAULT_SWAP_ON_123,
-                DEFAULT_SHOW_SWAP_BUTTON,
                 DEFAULT_BLEND_NAV_BAR,
                 DEFAULT_CORNER_RADIUS_DP,
                 DEFAULT_FONT_SCALE_PERCENT,
@@ -92,7 +86,6 @@ public final class PrefsConfig {
                 sp.getInt(KEY_THRESHOLD_DP, DEFAULT_THRESHOLD_DP),
                 sp.getBoolean(KEY_DEFAULT_KANA_ON_RIGHT, DEFAULT_KANA_ON_RIGHT),
                 sp.getBoolean(KEY_SWAP_ON_123, DEFAULT_SWAP_ON_123),
-                sp.getBoolean(KEY_SHOW_SWAP_BUTTON, DEFAULT_SHOW_SWAP_BUTTON),
                 sp.getBoolean(KEY_BLEND_NAV_BAR, DEFAULT_BLEND_NAV_BAR),
                 sp.getInt(KEY_CORNER_RADIUS_DP, DEFAULT_CORNER_RADIUS_DP),
                 sp.getInt(KEY_FONT_SCALE_PERCENT, DEFAULT_FONT_SCALE_PERCENT),
