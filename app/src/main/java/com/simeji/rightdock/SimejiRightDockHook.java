@@ -168,7 +168,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.1.5 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.1.6 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -515,7 +515,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.1.5: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.1.6: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -1526,15 +1526,37 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             return;
         }
         try {
+            XposedHelpers.setIntField(host, "t", 0);
             Object baseLauncher = XposedHelpers.getObjectField(host, "k");
             if (baseLauncher != null) {
                 XposedHelpers.callMethod(baseLauncher, "setVisibility", View.VISIBLE);
+                try {
+                    XposedHelpers.callMethod(baseLauncher, "r");
+                } catch (Throwable ignored) {
+                }
             }
             Object symbolLauncher = XposedHelpers.getObjectField(host, "l");
             if (symbolLauncher instanceof View) {
                 ((View) symbolLauncher).setVisibility(View.GONE);
             }
-        } catch (Throwable ignored) {
+            Object clipLauncher = XposedHelpers.getObjectField(host, "m");
+            if (clipLauncher instanceof View) {
+                ((View) clipLauncher).setVisibility(View.GONE);
+            }
+            Object soraLauncher = XposedHelpers.getObjectField(host, "n");
+            if (soraLauncher instanceof View) {
+                ((View) soraLauncher).setVisibility(View.GONE);
+            }
+            try {
+                XposedHelpers.callMethod(host, "c");
+            } catch (Throwable ignored) {
+            }
+            if (host instanceof View) {
+                ((View) host).requestLayout();
+                ((View) host).invalidate();
+            }
+        } catch (Throwable t) {
+            log("enforceOriginalToolbarOnHost error: " + t);
         }
     }
 
