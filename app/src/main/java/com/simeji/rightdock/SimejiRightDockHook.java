@@ -154,7 +154,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.0.3 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.0.4 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -325,7 +325,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        log("Hooked SimejiKeyboardView (v4.0.3: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.0.4: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -828,24 +828,36 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
     /**
      * Builds a native a$a[5] array by cloning Simeji's own skin-themed a$a Drawables from kbdView.g2,
-     * rigidly translating each petal's (a, b) coordinates from its exact owner native key (resolved via
-     * Simeji's own d.O(code) row mapping) to compKey.
+     * rigidly translating each petal's (a, b) coordinates using FlickKeyboardView.B1()'s exact formula:
+     *   tmpl[1].a = refCx - a.e2
+     *   tmpl[1].b = refCy - a.f2 / 2
+     * Works identically in 123, Kana, and English modes with zero pixel error.
      */
     private Object buildNativePetalsFromSkin(View kbdView, Object compKey, String[] flickChars, ClassLoader cl) {
         try {
-            TemplateRowMatch match = findTemplatePetalRowAndRefKey(kbdView);
-            if (match == null || match.templateRow == null) {
+            Object templateRow = findTemplatePetalRow(kbdView);
+            if (templateRow == null) {
+                log("buildNativePetalsFromSkin: no templateRow in g2");
                 return null;
             }
             int deltaX = 0;
             int deltaY = 0;
-            if (match.refKey != null) {
-                int compX = XposedHelpers.getIntField(compKey, "x");
-                int compY = XposedHelpers.getIntField(compKey, "y");
-                int refX = XposedHelpers.getIntField(match.refKey, "x");
-                int refY = XposedHelpers.getIntField(match.refKey, "y");
-                deltaX = compX - refX;
-                deltaY = compY - refY;
+            try {
+                int e2 = XposedHelpers.getIntField(kbdView, "e2");
+                int f2 = XposedHelpers.getIntField(kbdView, "f2");
+                Object tmplLeft = Array.getLength(templateRow) > 1 ? Array.get(templateRow, 1) : null;
+                if (tmplLeft != null) {
+                    int refCx = XposedHelpers.getIntField(tmplLeft, "a") + e2;
+                    int refCy = XposedHelpers.getIntField(tmplLeft, "b") + f2 / 2;
+                    int compCx = XposedHelpers.getIntField(compKey, "x")
+                            + XposedHelpers.getIntField(compKey, "width") / 2;
+                    int compCy = XposedHelpers.getIntField(compKey, "y")
+                            + XposedHelpers.getIntField(compKey, "height") / 2;
+                    deltaX = compCx - refCx;
+                    deltaY = compCy - refCy;
+                }
+            } catch (Throwable t) {
+                log("petal delta calc error: " + t);
             }
 
             Class<?> petalCls = XposedHelpers.findClass(CLS_FLICK_PETAL, cl);
@@ -853,12 +865,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     int.class, int.class, int.class, Drawable.class, String.class, boolean.class);
             ctor.setAccessible(true);
 
-            int count = Math.min(5, Array.getLength(match.templateRow));
+            int count = Math.min(5, Array.getLength(templateRow));
             Object result = Array.newInstance(petalCls, count);
 
             for (int i = 0; i < count; i++) {
                 String ch = (i < flickChars.length) ? flickChars[i] : null;
-                Object tmpl = Array.get(match.templateRow, i);
+                Object tmpl = Array.get(templateRow, i);
                 if (ch == null || ch.isEmpty() || tmpl == null) {
                     Array.set(result, i, null);
                     continue;
@@ -883,58 +895,26 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Resolves a full 5-petal template row from kbdView.g2 together with the EXACT native
-     * Keyboard.Key that owns that row using Simeji's own d.O(code) row-index mapping.
-     */
-    private TemplateRowMatch findTemplatePetalRowAndRefKey(View kbdView) {
+    private Object findTemplatePetalRow(View kbdView) {
         try {
             Object g2 = XposedHelpers.getObjectField(kbdView, "g2");
             if (g2 == null || !g2.getClass().isArray()) {
                 return null;
             }
             int rows = Array.getLength(g2);
-            Object[] rowToKey = new Object[rows];
-            Object[] keys = (Object[]) XposedHelpers.callMethod(kbdView, "getKeys");
-            if (keys != null) {
-                int nativeCount = Math.min(20, keys.length);
-                for (int i = 0; i < nativeCount; i++) {
-                    Object k = keys[i];
-                    if (k == null) {
-                        continue;
-                    }
-                    int[] codes = (int[]) XposedHelpers.getObjectField(k, "codes");
-                    if (codes != null && codes.length > 0) {
-                        try {
-                            int rowIdx = (Integer) XposedHelpers.callMethod(kbdView, "O", codes[0]);
-                            if (rowIdx >= 0 && rowIdx < rows && rowToKey[rowIdx] == null) {
-                                rowToKey[rowIdx] = k;
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                }
-            }
-
-            // First pass: prefer a row with all 5 petals non-null AND a direct d.O(code) owner key
-            for (int r = 0; r < rows; r++) {
-                Object row = Array.get(g2, r);
-                if (rowToKey[r] != null && isFullFivePetalRow(row)) {
-                    return new TemplateRowMatch(row, rowToKey[r]);
-                }
-            }
-            // Second pass: any row with >=4 petals AND a direct d.O(code) owner key
-            for (int r = 0; r < rows; r++) {
-                Object row = Array.get(g2, r);
-                if (rowToKey[r] != null && row != null && row.getClass().isArray() && Array.getLength(row) >= 4) {
-                    return new TemplateRowMatch(row, rowToKey[r]);
-                }
-            }
-            // Fallback: any 5-petal row
+            // First pass: prefer a row with all 5 petals non-null
             for (int r = 0; r < rows; r++) {
                 Object row = Array.get(g2, r);
                 if (isFullFivePetalRow(row)) {
-                    return new TemplateRowMatch(row, rowToKey[r]);
+                    return row;
+                }
+            }
+            // Second pass: any row with >=4 entries and a non-null left petal (index 1)
+            for (int r = 0; r < rows; r++) {
+                Object row = Array.get(g2, r);
+                if (row != null && row.getClass().isArray() && Array.getLength(row) >= 4
+                        && Array.get(row, 1) != null) {
+                    return row;
                 }
             }
         } catch (Throwable ignored) {
@@ -952,16 +932,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
         return true;
-    }
-
-    private static final class TemplateRowMatch {
-        final Object templateRow;
-        final Object refKey;
-
-        TemplateRowMatch(Object templateRow, Object refKey) {
-            this.templateRow = templateRow;
-            this.refKey = refKey;
-        }
     }
 
     private int computeFlickDirection(float dx, float dy) {
@@ -1032,8 +1002,14 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
         // First try Simeji's own d.u(char) so Kana enters native composing/candidates cleanly
         if (text.length() == 1) {
+            char ch = text.charAt(0);
             try {
-                XposedHelpers.callMethod(kbdView, "u", text.charAt(0));
+                // If typing Hiragana from the companion Kana pad while main keyboard is 123,
+                // ensure OpenWnnJAJP's converter is in 12-key Hiragana mode so prediction is instant!
+                if (isHiraganaChar(ch)) {
+                    ensureHiraganaConverterMode(cl);
+                }
+                XposedHelpers.callMethod(kbdView, "u", ch);
                 triggerImmediateCandidateUpdate(cl);
                 return;
             } catch (Throwable ignored) {
@@ -1076,32 +1052,68 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static boolean isHiraganaChar(char ch) {
+        return (ch >= '\u3041' && ch <= '\u3096') || ch == 'ー' || ch == '、' || ch == '。';
+    }
+
+    private void ensureHiraganaConverterMode(ClassLoader cl) {
+        try {
+            Class<?> f2bCls = XposedHelpers.findClassIfExists("F2.b", cl);
+            Class<?> eventCls = XposedHelpers.findClassIfExists("jp.co.omronsoft.openwnn.OpenWnnEvent", cl);
+            if (f2bCls == null || eventCls == null) {
+                return;
+            }
+            Object engine = XposedHelpers.getStaticObjectField(f2bCls, "b");
+            if (engine == null) {
+                return;
+            }
+            int changeModeCode = XposedHelpers.getStaticIntField(eventCls, "CHANGE_MODE");
+            int kana12Mode = (Integer) XposedHelpers.callMethod(engine, "OpenWnnJAJP_ENGINE_MODE_OPT_TYPE_12KEY");
+            Object modeEvent = XposedHelpers.newInstance(eventCls, changeModeCode, kana12Mode);
+            XposedHelpers.callMethod(engine, "onEvent", modeEvent);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private boolean dispatchNativeDakutenOrKaomoji(View kbdView, ClassLoader cl) {
         try {
             Class<?> f2bCls = XposedHelpers.findClassIfExists("F2.b", cl);
             Class<?> eventCls = XposedHelpers.findClassIfExists("jp.co.omronsoft.openwnn.OpenWnnEvent", cl);
             if (f2bCls == null || eventCls == null) {
+                log("dispatchNativeDakutenOrKaomoji: F2.b or OpenWnnEvent not found");
                 return false;
             }
             Object engine = XposedHelpers.getStaticObjectField(f2bCls, "b");
             if (engine == null) {
+                log("dispatchNativeDakutenOrKaomoji: engine is null");
                 return false;
             }
 
-            // 1. Try native REPLACE_CHAR (゛゜小) using Simeji's own Hiragana replaceTable
-            Object table = cachedKanaReplaceTable;
-            if (table == null) {
-                table = buildDefaultHiraganaReplaceTable();
+            // Check whether OpenWnn currently has composing text (LAYER1 non-empty)
+            boolean hasComposing = false;
+            try {
+                Object composingText = XposedHelpers.getObjectField(engine, "mComposingText");
+                if (composingText != null) {
+                    int len = (Integer) XposedHelpers.callMethod(composingText, "size", 1);
+                    hasComposing = len > 0;
+                }
+            } catch (Throwable ignored) {
             }
-            int replaceCode = XposedHelpers.getStaticIntField(eventCls, "REPLACE_CHAR");
-            Object replaceEvent = XposedHelpers.newInstance(eventCls, replaceCode, table);
-            Object handled = XposedHelpers.callMethod(engine, "onEvent", replaceEvent);
-            if (Boolean.TRUE.equals(handled)) {
+
+            if (hasComposing) {
+                ensureHiraganaConverterMode(cl);
+                Object table = cachedKanaReplaceTable;
+                if (table == null) {
+                    table = buildDefaultHiraganaReplaceTable();
+                }
+                int replaceCode = XposedHelpers.getStaticIntField(eventCls, "REPLACE_CHAR");
+                Object replaceEvent = XposedHelpers.newInstance(eventCls, replaceCode, table);
+                XposedHelpers.callMethod(engine, "onEvent", replaceEvent);
                 triggerImmediateCandidateUpdate(cl);
                 return true;
             }
 
-            // 2. Not composing -> open Simeji's native Symbol/Kaomoji panel instead of typing '0'
+            // Not composing -> open Simeji's native Symbol/Kaomoji panel instead of typing '0'
             int changeModeCode = XposedHelpers.getStaticIntField(eventCls, "CHANGE_MODE");
             int symbolMode = (Integer) XposedHelpers.callMethod(engine, "OpenWnnJAJP_ENGINE_MODE_SYMBOL");
             Object modeEvent = XposedHelpers.newInstance(eventCls, changeModeCode, symbolMode);
