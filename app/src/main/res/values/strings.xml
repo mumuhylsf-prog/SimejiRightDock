@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Simeji 大屏右靠适配</string>
+    <string name="xposed_description">在折叠屏展开/平板大屏状态下，自动将 Simeji 输入法固定贴靠右半侧，并保持左半侧触摸穿透</string>
+</resources>
