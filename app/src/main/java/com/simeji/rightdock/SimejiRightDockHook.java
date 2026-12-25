@@ -29,6 +29,7 @@ import android.widget.FrameLayout;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -159,7 +160,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.0.6 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.0.7 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -399,7 +400,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.0.6: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.0.7: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -1194,10 +1195,20 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         }
         try {
-            // Switch OpenWnnJAJP's dictionary engine directly to ENGINE_MODE_DEFAULT (0 = Hiragana mConverterJAJP)
-            XposedHelpers.callMethod(ims, "changeEngineMode", 0);
+            Class<?> openWnnJajpCls = XposedHelpers.findClass("jp.co.omronsoft.openwnn.OpenWnnJAJP", cl);
+            Method changeMode = openWnnJajpCls.getDeclaredMethod("changeEngineMode", int.class);
+            changeMode.setAccessible(true);
+            // 0 = ENGINE_MODE_DEFAULT -> restores mConverterJAJP + Hiragana composing/prediction
+            changeMode.invoke(ims, 0);
         } catch (Throwable t) {
-            log("changeEngineMode(0) on IMS error: " + t);
+            log("OpenWnnJAJP.changeEngineMode(0) error: " + t);
+        }
+        try {
+            Object jajpConverter = XposedHelpers.getObjectField(ims, "mConverterJAJP");
+            if (jajpConverter != null) {
+                XposedHelpers.setObjectField(ims, "mConverter", jajpConverter);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
