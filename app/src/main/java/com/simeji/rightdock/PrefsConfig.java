@@ -25,7 +25,7 @@ public final class PrefsConfig {
     public static final boolean DEFAULT_KANA_ON_RIGHT = false;
     public static final boolean DEFAULT_SWAP_ON_123 = true;
     public static final boolean DEFAULT_BLEND_NAV_BAR = true;
-    public static final boolean DEFAULT_COMPACT_TOP_BAR = true;
+    public static final boolean DEFAULT_COMPACT_TOP_BAR = false;
     public static final int DEFAULT_CORNER_RADIUS_DP = 16;
     public static final int DEFAULT_FONT_SCALE_PERCENT = 72;
     public static final int DEFAULT_CENTER_GAP_DP = 2;
