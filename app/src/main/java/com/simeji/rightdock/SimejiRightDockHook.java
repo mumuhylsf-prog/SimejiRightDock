@@ -133,7 +133,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile int cachedNumTextSize = 0;
     private static volatile float cachedCompNumTextSize = 0f;
     private static volatile float cachedCompNumSubTextSize = 0f;
-    private static volatile float cachedCompNumTextYOffset = Float.NaN;
     private static volatile boolean preloadedNumTried = false;
     private static volatile Object cachedKanaReplaceTable = null;
     private static volatile Object cachedTemplateRow = null;
@@ -172,7 +171,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.2.2 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.2.3 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -529,28 +528,19 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                                     if (snap.isJapaneseKanaKeyboard) {
                                         float ts = XposedHelpers.getFloatField(help, "textSize");
                                         float sts = XposedHelpers.getFloatField(help, "subTextSize");
-                                        float ty = XposedHelpers.getFloatField(help, "textY");
-                                        int ky = XposedHelpers.getIntField(key, "y");
                                         if (ts > 0f) {
                                             cachedCompNumTextSize = ts;
                                         }
                                         if (sts > 0f) {
                                             cachedCompNumSubTextSize = sts;
                                         }
-                                        if (ty > 0f) {
-                                            cachedCompNumTextYOffset = ty - ky;
-                                        }
                                     } else {
-                                        // English mode: lock companion number font size & vertical baseline to exact Japanese-mode values
+                                        // English mode: lock companion number font size to exact Japanese-mode value
                                         if (cachedCompNumTextSize > 0f) {
                                             XposedHelpers.setFloatField(help, "textSize", cachedCompNumTextSize);
                                         }
                                         if (cachedCompNumSubTextSize > 0f) {
                                             XposedHelpers.setFloatField(help, "subTextSize", cachedCompNumSubTextSize);
-                                        }
-                                        if (!Float.isNaN(cachedCompNumTextYOffset)) {
-                                            int ky = XposedHelpers.getIntField(key, "y");
-                                            XposedHelpers.setFloatField(help, "textY", ky + cachedCompNumTextYOffset);
                                         }
                                     }
                                 } catch (Throwable ignored) {
@@ -561,7 +551,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.2.2: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.2.3: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
