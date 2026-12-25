@@ -416,7 +416,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             for (int r = 0; r < 4; r++) {
                 // Col 0: Outer Left Function Key (100% original Simeji key)
                 Object leftFn = snap.grid4x5[r][0];
-                applyKeyGeometry(leftFn, 0, snap.rowY[r], colW, snap.rowH[r]);
+                applyKeyGeometry(leftFn, 0, snap.rowY[r], colW, snap.rowH[r], cl, false);
 
                 // Active 3x4 keys (100% original Simeji keys)
                 for (int c = 0; c < 3; c++) {
@@ -424,12 +424,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     int x = activeOnRight
                             ? (colW * 4 + gapPx + c * colW)
                             : (colW + c * colW);
-                    applyKeyGeometry(activeKey, x, snap.rowY[r], colW, snap.rowH[r]);
+                    applyKeyGeometry(activeKey, x, snap.rowY[r], colW, snap.rowH[r], cl, false);
                 }
 
                 // Col 7: Outer Right Function Key (100% original Simeji key)
                 Object rightFn = snap.grid4x5[r][4];
-                applyKeyGeometry(rightFn, colW * 7 + gapPx, snap.rowY[r], rightColW, snap.rowH[r]);
+                applyKeyGeometry(rightFn, colW * 7 + gapPx, snap.rowY[r], rightColW, snap.rowH[r], cl, false);
             }
 
             // Keep original 20 keys at indices 0..19 so Simeji's internal index maps never break
@@ -490,7 +490,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     int compX = activeOnRight
                             ? (colW + c * colW)
                             : (colW * 4 + gapPx + c * colW);
-                    applyKeyGeometry(compKey, compX, snap.rowY[r], colW, snap.rowH[r]);
+                    applyKeyGeometry(compKey, compX, snap.rowY[r], colW, snap.rowH[r], cl, true);
 
                     COMPANION_KEYS.put(compKey, new CompanionKeyMeta(commitText, primaryCode, !snap.isNumberKeyboard));
                     newKeys.add(compKey);
@@ -512,6 +512,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     }
 
     private void restoreSnapshot(Object keyboard, OriginalKeyboardSnapshot snap) {
+        ClassLoader cl = keyboard.getClass().getClassLoader();
         for (int i = 0; i < snap.originalKeys.size(); i++) {
             Object key = snap.originalKeys.get(i);
             KeyGeom g = snap.originalGeoms.get(i);
@@ -522,7 +523,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             XposedHelpers.setFloatField(key, "width2019", g.width2019);
             XposedHelpers.setFloatField(key, "frameWidth", g.frameWidth);
             XposedHelpers.setIntField(key, "gap", g.gap);
-            XposedHelpers.setObjectField(key, "help", null);
+            resetKeyHelp(key, cl, false);
         }
         setAllKeyLists(keyboard, new ArrayList<>(snap.originalKeys));
         XposedHelpers.setObjectField(keyboard, "mGridNeighbors", null);
@@ -532,7 +533,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
     }
 
-    private void applyKeyGeometry(Object key, int x, int y, int width, int height) {
+    private void applyKeyGeometry(
+            Object key, int x, int y, int width, int height, ClassLoader cl, boolean forceNewHelp) {
         XposedHelpers.setIntField(key, "x", x);
         XposedHelpers.setIntField(key, "y", y);
         XposedHelpers.setIntField(key, "width", width);
@@ -540,8 +542,25 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         XposedHelpers.setFloatField(key, "width2019", (float) width);
         XposedHelpers.setFloatField(key, "frameWidth", (float) width);
         XposedHelpers.setIntField(key, "gap", 0);
-        // Reset cached draw helper so SimejiKeyboardView recalculates key background & text position
-        XposedHelpers.setObjectField(key, "help", null);
+        resetKeyHelp(key, cl, forceNewHelp);
+    }
+
+    private void resetKeyHelp(Object key, ClassLoader cl, boolean forceNew) {
+        try {
+            Object help = forceNew ? null : XposedHelpers.getObjectField(key, "help");
+            if (help == null && cl != null) {
+                Class<?> helpCls = XposedHelpers.findClassIfExists(
+                        "jp.baidu.simeji.keyboard.SimejiKeyboardView$KeyDrawHelp", cl);
+                if (helpCls != null) {
+                    help = XposedHelpers.newInstance(helpCls);
+                    XposedHelpers.setObjectField(key, "help", help);
+                }
+            }
+            if (help != null) {
+                XposedHelpers.setBooleanField(help, "isInit", false);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private boolean handleCompanionKeyTouch(View kbdView, MotionEvent ev) {
