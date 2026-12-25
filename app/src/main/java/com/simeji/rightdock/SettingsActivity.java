@@ -56,7 +56,7 @@ public class SettingsActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16);
-        root.setPadding(pad, pad, pad, dp(32));
+        root.setPadding(pad, pad, pad, dp(40));
         scrollView.addView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -66,13 +66,13 @@ public class SettingsActivity extends Activity {
         statusBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
         statusBanner.setTextSize(14f);
         if (lsposedActive) {
-            statusBanner.setText("LSPosed 配置同步已就绪。\n请确保在 LSPosed 中已勾选「Simeji (com.adamrocker.android.input.simeji)」，修改配置后重新唤起键盘即生效。");
+            statusBanner.setText("LSPosed 配置同步已就绪（v1.1.0）。\n修改配置后重新唤起 Simeji 即刻生效；若改字体缩放建议重开一次键盘。");
             statusBanner.setBackgroundColor(Color.parseColor("#1F2E7D32"));
-            statusBanner.setTextColor(Color.parseColor("#2E7D32"));
+            statusBanner.setTextColor(Color.parseColor("#4CAF50"));
         } else {
             statusBanner.setText("未检测到 LSPosed 激活（MODE_WORLD_READABLE 不可用）。\n请先在 LSPosed 管理器中启用本模块并勾选 Simeji，然后重启本设置页。");
             statusBanner.setBackgroundColor(Color.parseColor("#1FC62828"));
-            statusBanner.setTextColor(Color.parseColor("#C62828"));
+            statusBanner.setTextColor(Color.parseColor("#EF5350"));
         }
         root.addView(statusBanner, marginBottom(dp(12)));
 
@@ -86,14 +86,23 @@ public class SettingsActivity extends Activity {
 
         // 3. Master Enable Switch
         addSectionTitle(root, "基础开关");
-        Switch enableSwitch = addSwitchRow(root, "启用大屏贴靠右半侧", "开启后在大屏条件下自动将 Simeji 固定在右半侧", current.enabled);
+        Switch enableSwitch = addSwitchRow(root, "启用大屏贴靠右半侧", "开启后在大屏/双屏条件下自动将 Simeji 固定在右半侧", current.enabled);
         enableSwitch.setOnCheckedChangeListener((btn, checked) -> {
             prefs.edit().putBoolean(PrefsConfig.KEY_ENABLED, checked).apply();
             screenInfo.setText(buildScreenInfoText(PrefsConfig.from(prefs)));
         });
 
-        // 4. Width Ratio SeekBar (30% - 80%, default 50%)
-        addSectionTitle(root, "键盘宽度与边距");
+        Switch dualScreenSwitch = addSwitchRow(
+                root,
+                "双屏/分屏自动贴靠右屏",
+                "检测到分屏或双屏显示时，无论焦点在左屏还是右屏，始终将 Simeji 贴靠右半屏",
+                current.dualScreenRightDock);
+        dualScreenSwitch.setOnCheckedChangeListener((btn, checked) ->
+                prefs.edit().putBoolean(PrefsConfig.KEY_DUAL_SCREEN_RIGHT_DOCK, checked).apply());
+
+        // 4. Width, Font Scale, Corners & Margins
+        addSectionTitle(root, "尺寸、字体与外观");
+
         TextView widthLabel = new TextView(this);
         widthLabel.setTextSize(15f);
         widthLabel.setText("键盘宽度占比：" + current.widthPercent + "%（50% 即正好右半屏）");
@@ -114,6 +123,47 @@ public class SettingsActivity extends Activity {
             }
         });
         root.addView(widthSeek, marginBottom(dp(12)));
+
+        // Font Scale SeekBar (60% - 115%, default 82%)
+        TextView fontLabel = new TextView(this);
+        fontLabel.setTextSize(15f);
+        fontLabel.setText("大屏按键字体缩放：" + current.fontScalePercent + "%（推荐 78%~85%，解决大屏字号偏大）");
+        root.addView(fontLabel, marginBottom(dp(4)));
+
+        SeekBar fontSeek = new SeekBar(this);
+        fontSeek.setMax(55); // 60 .. 115
+        fontSeek.setProgress(Math.max(0, Math.min(55, current.fontScalePercent - 60)));
+        fontSeek.setOnSeekBarChangeListener(new SimpleSeekListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int pct = 60 + progress;
+                fontLabel.setText("大屏按键字体缩放：" + pct + "%（推荐 78%~85%，解决大屏字号偏大）");
+                if (fromUser) {
+                    prefs.edit().putInt(PrefsConfig.KEY_FONT_SCALE_PERCENT, pct).apply();
+                }
+            }
+        });
+        root.addView(fontSeek, marginBottom(dp(12)));
+
+        // Top Corner Radius SeekBar (0 - 28 dp, default 16 dp)
+        TextView cornerLabel = new TextView(this);
+        cornerLabel.setTextSize(15f);
+        cornerLabel.setText("键盘顶部圆角：" + current.cornerRadiusDp + " dp（0 dp 为直角）");
+        root.addView(cornerLabel, marginBottom(dp(4)));
+
+        SeekBar cornerSeek = new SeekBar(this);
+        cornerSeek.setMax(28);
+        cornerSeek.setProgress(Math.min(28, current.cornerRadiusDp));
+        cornerSeek.setOnSeekBarChangeListener(new SimpleSeekListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                cornerLabel.setText("键盘顶部圆角：" + progress + " dp（0 dp 为直角）");
+                if (fromUser) {
+                    prefs.edit().putInt(PrefsConfig.KEY_CORNER_RADIUS_DP, progress).apply();
+                }
+            }
+        });
+        root.addView(cornerSeek, marginBottom(dp(12)));
 
         // Right Margin SeekBar (0 - 60 dp)
         TextView rightMarginLabel = new TextView(this);
@@ -203,29 +253,37 @@ public class SettingsActivity extends Activity {
         });
         root.addView(thresholdSeek, marginBottom(dp(16)));
 
-        // 6. Compatibility & Advanced Switches
-        addSectionTitle(root, "兼容性与高级选项");
-
-        Switch spoofSwitch = addSwitchRow(
-                root,
-                "伪装输入法屏幕宽度（推荐开启）",
-                "让 Simeji 按右半屏宽度重新排版按键，避免键盘右半截被裁切；若出现异常缩放可尝试关闭",
-                current.spoofDisplayWidth);
-        spoofSwitch.setOnCheckedChangeListener((btn, checked) ->
-                prefs.edit().putBoolean(PrefsConfig.KEY_SPOOF_DISPLAY_WIDTH, checked).apply());
+        // 6. Compatibility & Visual Polish Switches
+        addSectionTitle(root, "显示优化与兼容性");
 
         Switch floatingSwitch = addSwitchRow(
                 root,
-                "悬浮模式（不顶起下方页面）",
-                "关闭时下方应用正常上移避让键盘；开启时键盘直接浮在右下角，左半侧页面位置不变",
+                "不顶起全屏页面（修复左半侧裁切，推荐开启）",
+                "防止全屏应用在键盘弹起时被横向截断，保证左半侧完整显示且可自由点透",
                 current.floatingNoPush);
         floatingSwitch.setOnCheckedChangeListener((btn, checked) ->
                 prefs.edit().putBoolean(PrefsConfig.KEY_FLOATING_NO_PUSH, checked).apply());
 
+        Switch blendNavSwitch = addSwitchRow(
+                root,
+                "优化底部原生黑条（保留导航栏与切键盘按钮）",
+                "不去除底部导航栏空间，将生硬纯黑底色与 Simeji 键盘背景融合，左侧保持透明",
+                current.blendNavBar);
+        blendNavSwitch.setOnCheckedChangeListener((btn, checked) ->
+                prefs.edit().putBoolean(PrefsConfig.KEY_BLEND_NAV_BAR, checked).apply());
+
+        Switch spoofSwitch = addSwitchRow(
+                root,
+                "伪装输入法屏幕宽度（推荐开启）",
+                "让 Simeji 按右半屏宽度重新排版按键，避免键盘右半截被裁切与平板超大资源错配",
+                current.spoofDisplayWidth);
+        spoofSwitch.setOnCheckedChangeListener((btn, checked) ->
+                prefs.edit().putBoolean(PrefsConfig.KEY_SPOOF_DISPLAY_WIDTH, checked).apply());
+
         Switch debugSwitch = addSwitchRow(
                 root,
                 "输出调试日志到 LSPosed",
-                "排查机型适配问题时开启，可在 LSPosed 日志查看窗口尺寸与触摸区域",
+                "排查机型适配问题时开启，可在 LSPosed 日志查看窗口尺寸、弹窗坐标与触摸区域",
                 current.debugLog);
         debugSwitch.setOnCheckedChangeListener((btn, checked) -> {
             prefs.edit().putBoolean(PrefsConfig.KEY_DEBUG_LOG, checked).apply();
@@ -285,7 +343,7 @@ public class SettingsActivity extends Activity {
         tv.setText(title);
         tv.setTextSize(13f);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextColor(Color.parseColor("#1976D2"));
+        tv.setTextColor(Color.parseColor("#42A5F5"));
         LinearLayout.LayoutParams lp = marginBottom(dp(8));
         lp.topMargin = dp(8);
         root.addView(tv, lp);

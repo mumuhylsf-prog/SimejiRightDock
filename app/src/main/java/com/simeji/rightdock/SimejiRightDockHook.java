@@ -6,9 +6,13 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.util.DisplayMetrics;
@@ -16,11 +20,13 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 
 import java.lang.ref.WeakReference;
 import java.util.Collections;
@@ -53,6 +59,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile boolean isDockingActive = false;
     private static volatile int cachedTargetWidthPx = 0;
     private static volatile int cachedRealWidthPx = 0;
+    private static volatile int cachedContainerLeftPx = 0;
+    private static volatile float cachedDensity = 1f;
+    private static volatile boolean cachedDualScreen = false;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -72,6 +81,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         hookActivityLifecycle();
         hookInputMethodService();
         hookDisplayMetrics();
+        hookPopupWindowAndTextSize();
     }
 
     private void hookActivityLifecycle() {
@@ -108,6 +118,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     activeImsRef.clear();
                     isDockingActive = false;
                     cachedTargetWidthPx = 0;
+                    cachedDualScreen = false;
                 }
             }
         });
@@ -240,11 +251,52 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         int targetW = cachedTargetWidthPx;
-                        if (targetW > 0 && orig.widthPixels > targetW) {
-                            // Return a copy so the shared Resources DisplayMetrics is never mutated permanently.
+                        float fontScale = config.getFontScale();
+                        boolean needWidthSpoof = targetW > 0 && orig.widthPixels > targetW;
+                        boolean needFontScale = Math.abs(fontScale - 1.0f) > 0.01f;
+                        if (needWidthSpoof || needFontScale) {
                             DisplayMetrics copy = new DisplayMetrics();
                             copy.setTo(orig);
-                            copy.widthPixels = targetW;
+                            if (needWidthSpoof) {
+                                copy.widthPixels = targetW;
+                            }
+                            if (needFontScale) {
+                                copy.scaledDensity = orig.scaledDensity * fontScale;
+                            }
+                            param.setResult(copy);
+                        }
+                    }
+                });
+
+        XposedHelpers.findAndHookMethod(
+                Resources.class,
+                "getConfiguration",
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!shouldSpoofDisplay()) {
+                            return;
+                        }
+                        Configuration orig = (Configuration) param.getResult();
+                        if (orig == null) {
+                            return;
+                        }
+                        int targetWidthDp = cachedDensity > 0f
+                                ? Math.max(320, Math.round(cachedTargetWidthPx / cachedDensity))
+                                : 400;
+                        float fontScale = config.getFontScale();
+                        boolean needWidthDp = orig.screenWidthDp > targetWidthDp
+                                || orig.smallestScreenWidthDp >= 600;
+                        boolean needFontScale = Math.abs(fontScale - 1.0f) > 0.01f;
+                        if (needWidthDp || needFontScale) {
+                            Configuration copy = new Configuration(orig);
+                            if (needWidthDp) {
+                                copy.screenWidthDp = Math.min(orig.screenWidthDp, targetWidthDp);
+                                copy.smallestScreenWidthDp = Math.min(orig.smallestScreenWidthDp, targetWidthDp);
+                            }
+                            if (needFontScale) {
+                                copy.fontScale = orig.fontScale * fontScale;
+                            }
                             param.setResult(copy);
                         }
                     }
@@ -305,6 +357,80 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 });
     }
 
+    /**
+     * 1. Shifts Simeji's key-preview / flick PopupWindows horizontally by cachedContainerLeftPx
+     *    so bubbles appear directly over the right-docked keyboard instead of the left half.
+     * 2. Scales oversized key glyph Paint text sizes when fontScalePercent != 100.
+     */
+    private void hookPopupWindowAndTextSize() {
+        XposedHelpers.findAndHookMethod(
+                PopupWindow.class,
+                "showAtLocation",
+                View.class,
+                int.class,
+                int.class,
+                int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isDockingActive || cachedContainerLeftPx <= 0 || RESUMED_ACTIVITIES.get() > 0) {
+                            return;
+                        }
+                        int gravity = (Integer) param.args[1];
+                        int x = (Integer) param.args[2];
+                        int hGrav = gravity & Gravity.HORIZONTAL_GRAVITY_MASK;
+                        if (hGrav != Gravity.RIGHT && hGrav != Gravity.END && x < cachedContainerLeftPx) {
+                            param.args[2] = x + cachedContainerLeftPx;
+                            logDebug("Shifted PopupWindow.showAtLocation x: " + x + " -> " + (x + cachedContainerLeftPx));
+                        }
+                    }
+                });
+
+        XposedHelpers.findAndHookMethod(
+                PopupWindow.class,
+                "update",
+                int.class,
+                int.class,
+                int.class,
+                int.class,
+                boolean.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isDockingActive || cachedContainerLeftPx <= 0 || RESUMED_ACTIVITIES.get() > 0) {
+                            return;
+                        }
+                        int x = (Integer) param.args[0];
+                        if (x >= 0 && x < cachedContainerLeftPx) {
+                            param.args[0] = x + cachedContainerLeftPx;
+                        }
+                    }
+                });
+
+        XposedHelpers.findAndHookMethod(
+                Paint.class,
+                "setTextSize",
+                float.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isDockingActive || RESUMED_ACTIVITIES.get() > 0 || activeImsRef.get() == null) {
+                            return;
+                        }
+                        float scale = config.getFontScale();
+                        if (Math.abs(scale - 1.0f) <= 0.01f) {
+                            return;
+                        }
+                        float size = (Float) param.args[0];
+                        // Target key glyphs (>= ~18dp) without shrinking tiny candidate/sub-label text
+                        float thresholdPx = 18f * Math.max(1f, cachedDensity);
+                        if (size >= thresholdPx) {
+                            param.args[0] = size * scale;
+                        }
+                    }
+                });
+    }
+
     private boolean shouldSpoofDisplay() {
         if (Boolean.TRUE.equals(IN_SELF_CALL.get())) {
             return false;
@@ -312,7 +438,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         if (!config.spoofDisplayWidth || !isDockingActive || cachedTargetWidthPx <= 0) {
             return false;
         }
-        // Do not shrink Simeji's own Settings UI when an Activity is in the foreground.
         if (RESUMED_ACTIVITIES.get() > 0) {
             return false;
         }
@@ -324,37 +449,60 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         if (!config.enabled) {
             isDockingActive = false;
             cachedTargetWidthPx = 0;
+            cachedDualScreen = false;
             return false;
         }
 
         ScreenMetrics metrics = getRealScreenMetrics(ims);
-        cachedRealWidthPx = metrics.widthPx;
+        cachedRealWidthPx = metrics.maxWidthPx;
+        cachedDensity = metrics.density;
+
+        // Detect dual-screen / split-screen state (e.g. current window bounds narrower than max display bounds)
+        boolean isSplitOrDual = metrics.currentWidthPx > 0
+                && metrics.maxWidthPx > 0
+                && metrics.currentWidthPx < metrics.maxWidthPx - 40;
+        cachedDualScreen = isSplitOrDual;
 
         boolean dock;
-        switch (config.triggerMode) {
-            case PrefsConfig.TRIGGER_ALWAYS:
-                dock = true;
-                break;
-            case PrefsConfig.TRIGGER_CURRENT_WIDTH:
-                dock = metrics.widthDp >= config.thresholdDp;
-                break;
-            case PrefsConfig.TRIGGER_SMALLEST_WIDTH:
-            default:
-                dock = metrics.smallestWidthDp >= config.thresholdDp;
-                break;
+        if (config.dualScreenRightDock && isSplitOrDual) {
+            dock = true;
+        } else {
+            switch (config.triggerMode) {
+                case PrefsConfig.TRIGGER_ALWAYS:
+                    dock = true;
+                    break;
+                case PrefsConfig.TRIGGER_CURRENT_WIDTH:
+                    dock = metrics.widthDp >= config.thresholdDp;
+                    break;
+                case PrefsConfig.TRIGGER_SMALLEST_WIDTH:
+                default:
+                    dock = metrics.smallestWidthDp >= config.thresholdDp;
+                    break;
+            }
         }
 
-        int targetW = dock ? Math.round(metrics.widthPx * config.getWidthRatio()) : 0;
+        int targetW;
+        if (!dock) {
+            targetW = 0;
+        } else if (config.dualScreenRightDock && isSplitOrDual) {
+            // In dual-screen / split-screen mode, dock cleanly to the right half of the display.
+            targetW = Math.round(metrics.maxWidthPx * 0.50f);
+        } else {
+            targetW = Math.round(metrics.maxWidthPx * config.getWidthRatio());
+        }
+
         isDockingActive = dock;
         cachedTargetWidthPx = targetW;
+        int rightMarginPx = dpToPx(ims, config.rightMarginDp);
+        cachedContainerLeftPx = dock ? Math.max(0, metrics.maxWidthPx - targetW - rightMarginPx) : 0;
 
         logDebug("State updated: dock=" + dock
-                + ", real=" + metrics.widthPx + "x" + metrics.heightPx
+                + ", dualScreen=" + isSplitOrDual
+                + ", max=" + metrics.maxWidthPx + "x" + metrics.maxHeightPx
+                + ", cur=" + metrics.currentWidthPx + "x" + metrics.currentHeightPx
                 + " (wDp=" + Math.round(metrics.widthDp)
                 + ", swDp=" + Math.round(metrics.smallestWidthDp) + ")"
-                + ", targetW=" + targetW
-                + ", mode=" + config.triggerMode
-                + ", threshold=" + config.thresholdDp);
+                + ", targetW=" + targetW);
         return dock;
     }
 
@@ -377,7 +525,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         View inputFrame = dialog.findViewById(android.R.id.inputArea);
         View candidatesFrame = dialog.findViewById(android.R.id.candidatesArea);
 
-        // Fallback if OEM renamed mInputArea
         if (inputArea == null && inputFrame != null && inputFrame.getParent() instanceof View) {
             View parent = (View) inputFrame.getParent();
             if (parent != rootView && parent != decorView) {
@@ -391,6 +538,10 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         int bottomMarginPx = dpToPx(ims, config.bottomMarginDp);
 
         if (dock) {
+            // Ensure SoftInputWindow itself spans the full display so OEM split-screen IME
+            // cannot force it onto the left pane when typing in the left split app.
+            ensureFullWidthWindow(window);
+
             // Make full-width IME backdrop transparent so the left half shows the app underneath.
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
@@ -399,12 +550,20 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 rootView.setBackgroundColor(Color.TRANSPARENT);
             }
 
+            // Optimize the native bottom navigation bar without removing it:
+            // keep left half transparent and blend the right half seamlessly with Simeji's keyboard tone.
+            if (config.blendNavBar) {
+                optimizeBottomNavBar(ims, window, decorView, inputArea, inputFrame);
+            }
+
             if (inputArea != null) {
                 applyContainerLayout(inputArea, targetW, rightMarginPx, bottomMarginPx, true);
+                applyTopCornerRounding(ims, inputArea, config.cornerRadiusDp);
                 watchContainerLayout(ims, inputArea);
             } else {
                 if (inputFrame != null) {
                     applyContainerLayout(inputFrame, targetW, rightMarginPx, bottomMarginPx, true);
+                    applyTopCornerRounding(ims, inputFrame, config.cornerRadiusDp);
                     watchContainerLayout(ims, inputFrame);
                 }
                 if (candidatesFrame != null) {
@@ -416,15 +575,173 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             // Restore normal full-width layout when folded / small screen.
             if (inputArea != null) {
                 applyContainerLayout(inputArea, ViewGroup.LayoutParams.MATCH_PARENT, 0, 0, false);
+                clearCornerRounding(inputArea);
             } else {
                 if (inputFrame != null) {
                     applyContainerLayout(inputFrame, ViewGroup.LayoutParams.MATCH_PARENT, 0, 0, false);
+                    clearCornerRounding(inputFrame);
                 }
                 if (candidatesFrame != null) {
                     applyContainerLayout(candidatesFrame, ViewGroup.LayoutParams.MATCH_PARENT, 0, 0, false);
                 }
             }
         }
+    }
+
+    /**
+     * Prevents OEM multi-window/split-screen IME controllers from locking the SoftInputWindow
+     * to the left pane when dualScreenRightDock is enabled.
+     */
+    private void ensureFullWidthWindow(Window window) {
+        if (!config.dualScreenRightDock) {
+            return;
+        }
+        WindowManager.LayoutParams wlp = window.getAttributes();
+        if (wlp == null) {
+            return;
+        }
+        boolean changed = false;
+        if (wlp.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+            wlp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            changed = true;
+        }
+        if (wlp.x != 0) {
+            wlp.x = 0;
+            changed = true;
+        }
+        if (changed) {
+            window.setAttributes(wlp);
+            logDebug("Reset SoftInputWindow attributes to full-width for right-screen docking");
+        }
+    }
+
+    /**
+     * Keeps the native bottom navigation bar (and its keyboard-switch / hide buttons) intact,
+     * while eliminating the harsh #000000 black strip by matching Simeji's actual keyboard tone.
+     */
+    private void optimizeBottomNavBar(
+            InputMethodService ims,
+            Window window,
+            View decorView,
+            View inputArea,
+            View inputFrame) {
+        try {
+            window.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.setNavigationBarContrastEnforced(false);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Also clear any harsh black android.R.id.navigationBarBackground view inside decorView
+        View navBg = decorView.findViewById(android.R.id.navigationBarBackground);
+        if (navBg != null) {
+            navBg.setBackgroundColor(Color.TRANSPARENT);
+        }
+
+        int blendedColor = resolveKeyboardSurfaceColor(ims, inputFrame);
+        int radiusPx = dpToPx(ims, config.cornerRadiusDp);
+
+        GradientDrawable surface = new GradientDrawable();
+        surface.setColor(blendedColor);
+        if (radiusPx > 0) {
+            surface.setCornerRadii(new float[]{
+                    radiusPx, radiusPx,
+                    radiusPx, radiusPx,
+                    0f, 0f,
+                    0f, 0f
+            });
+        }
+
+        if (inputArea != null) {
+            inputArea.setBackground(surface);
+        } else if (inputFrame != null) {
+            inputFrame.setBackground(surface);
+        }
+
+        // Replace pure-black (#000000) spacer views inside inputFrame (if Simeji paints its own nav spacer black)
+        if (inputFrame instanceof ViewGroup) {
+            softenPureBlackSpacer((ViewGroup) inputFrame, blendedColor, 0);
+        }
+
+        logDebug("Blended native bottom nav bar with color=#" + Integer.toHexString(blendedColor));
+    }
+
+    private int resolveKeyboardSurfaceColor(Context context, View inputFrame) {
+        Integer sampled = findKeyboardBackgroundColor(inputFrame, 0);
+        if (sampled != null) {
+            return sampled;
+        }
+        boolean nightMode = (context.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        // Match Simeji's standard dark/light surface tones instead of pure #000000
+        return nightMode ? Color.parseColor("#212121") : Color.parseColor("#F0F2F5");
+    }
+
+    private Integer findKeyboardBackgroundColor(View view, int depth) {
+        if (view == null || depth > 5) {
+            return null;
+        }
+        Drawable bg = view.getBackground();
+        if (bg instanceof ColorDrawable) {
+            int c = ((ColorDrawable) bg).getColor();
+            int alpha = Color.alpha(c);
+            // Ignore fully transparent and pure #000000 black (which is usually the nav bar spacer)
+            if (alpha >= 200 && (c & 0x00FFFFFF) != 0x000000) {
+                return c;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                Integer found = findKeyboardBackgroundColor(vg.getChildAt(i), depth + 1);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void softenPureBlackSpacer(ViewGroup group, int replacementColor, int depth) {
+        if (depth > 3) {
+            return;
+        }
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            Drawable bg = child.getBackground();
+            if (bg instanceof ColorDrawable) {
+                int c = ((ColorDrawable) bg).getColor();
+                if (Color.alpha(c) >= 240 && (c & 0x00FFFFFF) == 0x000000) {
+                    child.setBackgroundColor(replacementColor);
+                }
+            }
+            if (child instanceof ViewGroup) {
+                softenPureBlackSpacer((ViewGroup) child, replacementColor, depth + 1);
+            }
+        }
+    }
+
+    private void applyTopCornerRounding(Context context, View container, int radiusDp) {
+        if (radiusDp <= 0) {
+            clearCornerRounding(container);
+            return;
+        }
+        final int radiusPx = dpToPx(context, radiusDp);
+        container.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                // Extend bottom by radiusPx so only top-left and top-right corners are rounded
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight() + radiusPx, radiusPx);
+            }
+        });
+        container.setClipToOutline(true);
+    }
+
+    private void clearCornerRounding(View container) {
+        container.setClipToOutline(false);
+        container.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        container.setBackground(null);
     }
 
     private void applyContainerLayout(
@@ -543,20 +860,21 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             left = loc[0];
             top = loc[1];
             right = left + targetContainer.getWidth();
-            bottom = top + targetContainer.getHeight();
+            bottom = Math.max(top + targetContainer.getHeight(), decorView.getHeight());
         } else {
             int realW = cachedRealWidthPx > 0 ? cachedRealWidthPx : decorView.getWidth();
             int rightMarginPx = dpToPx(ims, config.rightMarginDp);
-            int bottomMarginPx = dpToPx(ims, config.bottomMarginDp);
             right = Math.max(0, realW - rightMarginPx);
             left = Math.max(0, right - cachedTargetWidthPx);
             top = outInsets.visibleTopInsets;
-            bottom = Math.max(top, decorView.getHeight() - bottomMarginPx);
+            bottom = Math.max(top, decorView.getHeight());
         }
 
         outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION;
         outInsets.touchableRegion.set(left, top, right, bottom);
 
+        // Fix full-screen left-half page clipping/push-up:
+        // Report zero bottom IME inset to underlying full-screen apps so the left half is never cut off.
         if (config.floatingNoPush) {
             int decorHeight = decorView.getHeight();
             if (decorHeight > 0) {
@@ -567,7 +885,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
         logDebug("Adjusted touchableRegion: [" + left + ", " + top + ", " + right + ", " + bottom + "]"
                 + ", contentTop=" + outInsets.contentTopInsets
-                + ", visibleTop=" + outInsets.visibleTopInsets);
+                + ", visibleTop=" + outInsets.visibleTopInsets
+                + ", dualScreen=" + cachedDualScreen);
     }
 
     private ScreenMetrics getRealScreenMetrics(Context context) {
@@ -582,32 +901,42 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 density = 1f;
             }
 
-            int widthPx = 0;
-            int heightPx = 0;
+            int maxWidthPx = 0;
+            int maxHeightPx = 0;
+            int currentWidthPx = 0;
+            int currentHeightPx = 0;
 
             if (wm != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Rect bounds = wm.getMaximumWindowMetrics().getBounds();
-                    widthPx = bounds.width();
-                    heightPx = bounds.height();
+                    Rect maxBounds = wm.getMaximumWindowMetrics().getBounds();
+                    maxWidthPx = maxBounds.width();
+                    maxHeightPx = maxBounds.height();
+
+                    Rect curBounds = wm.getCurrentWindowMetrics().getBounds();
+                    currentWidthPx = curBounds.width();
+                    currentHeightPx = curBounds.height();
                 } else {
                     Point size = new Point();
                     Display display = wm.getDefaultDisplay();
                     if (display != null) {
                         display.getRealSize(size);
-                        widthPx = size.x;
-                        heightPx = size.y;
+                        maxWidthPx = size.x;
+                        maxHeightPx = size.y;
+                        currentWidthPx = size.x;
+                        currentHeightPx = size.y;
                     }
                 }
             }
 
-            if (widthPx <= 0 || heightPx <= 0) {
+            if (maxWidthPx <= 0 || maxHeightPx <= 0) {
                 DisplayMetrics dm = context.getResources().getDisplayMetrics();
-                widthPx = dm.widthPixels;
-                heightPx = dm.heightPixels;
+                maxWidthPx = dm.widthPixels;
+                maxHeightPx = dm.heightPixels;
+                currentWidthPx = maxWidthPx;
+                currentHeightPx = maxHeightPx;
             }
 
-            return new ScreenMetrics(widthPx, heightPx, density);
+            return new ScreenMetrics(maxWidthPx, maxHeightPx, currentWidthPx, currentHeightPx, density);
         } finally {
             IN_SELF_CALL.set(Boolean.FALSE);
         }
@@ -646,16 +975,22 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     }
 
     private static final class ScreenMetrics {
-        final int widthPx;
-        final int heightPx;
+        final int maxWidthPx;
+        final int maxHeightPx;
+        final int currentWidthPx;
+        final int currentHeightPx;
+        final float density;
         final float widthDp;
         final float smallestWidthDp;
 
-        ScreenMetrics(int widthPx, int heightPx, float density) {
-            this.widthPx = widthPx;
-            this.heightPx = heightPx;
-            this.widthDp = widthPx / density;
-            this.smallestWidthDp = Math.min(widthPx, heightPx) / density;
+        ScreenMetrics(int maxWidthPx, int maxHeightPx, int currentWidthPx, int currentHeightPx, float density) {
+            this.maxWidthPx = maxWidthPx;
+            this.maxHeightPx = maxHeightPx;
+            this.currentWidthPx = currentWidthPx;
+            this.currentHeightPx = currentHeightPx;
+            this.density = density;
+            this.widthDp = maxWidthPx / density;
+            this.smallestWidthDp = Math.min(maxWidthPx, maxHeightPx) / density;
         }
     }
 }

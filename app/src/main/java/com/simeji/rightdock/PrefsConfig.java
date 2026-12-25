@@ -16,6 +16,10 @@ public final class PrefsConfig {
     public static final String KEY_BOTTOM_MARGIN_DP = "bottom_margin_dp";
     public static final String KEY_SPOOF_DISPLAY_WIDTH = "spoof_display_width";
     public static final String KEY_FLOATING_NO_PUSH = "floating_no_push";
+    public static final String KEY_BLEND_NAV_BAR = "blend_nav_bar";
+    public static final String KEY_DUAL_SCREEN_RIGHT_DOCK = "dual_screen_right_dock";
+    public static final String KEY_CORNER_RADIUS_DP = "corner_radius_dp";
+    public static final String KEY_FONT_SCALE_PERCENT = "font_scale_percent";
     public static final String KEY_DEBUG_LOG = "debug_log";
 
     /** Trigger only when smallestScreenWidthDp >= thresholdDp (unfolded foldables / tablets). */
@@ -32,7 +36,16 @@ public final class PrefsConfig {
     public static final int DEFAULT_RIGHT_MARGIN_DP = 0;
     public static final int DEFAULT_BOTTOM_MARGIN_DP = 0;
     public static final boolean DEFAULT_SPOOF_DISPLAY_WIDTH = true;
-    public static final boolean DEFAULT_FLOATING_NO_PUSH = false;
+    /** Default true to prevent full-screen pages from clipping/pushing on the left half. */
+    public static final boolean DEFAULT_FLOATING_NO_PUSH = true;
+    /** Default true to blend the native bottom IME nav bar with Simeji's keyboard color without removing it. */
+    public static final boolean DEFAULT_BLEND_NAV_BAR = true;
+    /** Default true to keep Simeji docked to the right screen even in split-screen / dual-screen mode. */
+    public static final boolean DEFAULT_DUAL_SCREEN_RIGHT_DOCK = true;
+    /** Top corner radius in dp for the docked keyboard panel. */
+    public static final int DEFAULT_CORNER_RADIUS_DP = 16;
+    /** Font scale percentage when docked on large screens (default 82% to avoid oversized tablet glyphs). */
+    public static final int DEFAULT_FONT_SCALE_PERCENT = 82;
     public static final boolean DEFAULT_DEBUG_LOG = false;
 
     public final boolean enabled;
@@ -43,6 +56,10 @@ public final class PrefsConfig {
     public final int bottomMarginDp;
     public final boolean spoofDisplayWidth;
     public final boolean floatingNoPush;
+    public final boolean blendNavBar;
+    public final boolean dualScreenRightDock;
+    public final int cornerRadiusDp;
+    public final int fontScalePercent;
     public final boolean debugLog;
 
     public PrefsConfig(
@@ -54,6 +71,10 @@ public final class PrefsConfig {
             int bottomMarginDp,
             boolean spoofDisplayWidth,
             boolean floatingNoPush,
+            boolean blendNavBar,
+            boolean dualScreenRightDock,
+            int cornerRadiusDp,
+            int fontScalePercent,
             boolean debugLog) {
         this.enabled = enabled;
         this.widthPercent = clamp(widthPercent, 30, 80);
@@ -63,11 +84,19 @@ public final class PrefsConfig {
         this.bottomMarginDp = clamp(bottomMarginDp, 0, 100);
         this.spoofDisplayWidth = spoofDisplayWidth;
         this.floatingNoPush = floatingNoPush;
+        this.blendNavBar = blendNavBar;
+        this.dualScreenRightDock = dualScreenRightDock;
+        this.cornerRadiusDp = clamp(cornerRadiusDp, 0, 28);
+        this.fontScalePercent = clamp(fontScalePercent, 60, 115);
         this.debugLog = debugLog;
     }
 
     public float getWidthRatio() {
         return widthPercent / 100f;
+    }
+
+    public float getFontScale() {
+        return fontScalePercent / 100f;
     }
 
     public static PrefsConfig defaults() {
@@ -80,6 +109,10 @@ public final class PrefsConfig {
                 DEFAULT_BOTTOM_MARGIN_DP,
                 DEFAULT_SPOOF_DISPLAY_WIDTH,
                 DEFAULT_FLOATING_NO_PUSH,
+                DEFAULT_BLEND_NAV_BAR,
+                DEFAULT_DUAL_SCREEN_RIGHT_DOCK,
+                DEFAULT_CORNER_RADIUS_DP,
+                DEFAULT_FONT_SCALE_PERCENT,
                 DEFAULT_DEBUG_LOG);
     }
 
@@ -96,6 +129,10 @@ public final class PrefsConfig {
                 sp.getInt(KEY_BOTTOM_MARGIN_DP, DEFAULT_BOTTOM_MARGIN_DP),
                 sp.getBoolean(KEY_SPOOF_DISPLAY_WIDTH, DEFAULT_SPOOF_DISPLAY_WIDTH),
                 sp.getBoolean(KEY_FLOATING_NO_PUSH, DEFAULT_FLOATING_NO_PUSH),
+                sp.getBoolean(KEY_BLEND_NAV_BAR, DEFAULT_BLEND_NAV_BAR),
+                sp.getBoolean(KEY_DUAL_SCREEN_RIGHT_DOCK, DEFAULT_DUAL_SCREEN_RIGHT_DOCK),
+                sp.getInt(KEY_CORNER_RADIUS_DP, DEFAULT_CORNER_RADIUS_DP),
+                sp.getInt(KEY_FONT_SCALE_PERCENT, DEFAULT_FONT_SCALE_PERCENT),
                 sp.getBoolean(KEY_DEBUG_LOG, DEFAULT_DEBUG_LOG));
     }
 
