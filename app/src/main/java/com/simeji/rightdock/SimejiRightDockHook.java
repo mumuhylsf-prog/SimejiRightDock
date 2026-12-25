@@ -133,6 +133,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile int cachedNumTextSize = 0;
     private static volatile float cachedCompNumTextSize = 0f;
     private static volatile float cachedCompNumSubTextSize = 0f;
+    private static volatile float cachedCompNumTextYOffset = Float.NaN;
     private static volatile boolean preloadedNumTried = false;
     private static volatile Object cachedKanaReplaceTable = null;
     private static volatile Object cachedTemplateRow = null;
@@ -171,7 +172,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.2.1 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.2.2 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -528,19 +529,28 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                                     if (snap.isJapaneseKanaKeyboard) {
                                         float ts = XposedHelpers.getFloatField(help, "textSize");
                                         float sts = XposedHelpers.getFloatField(help, "subTextSize");
+                                        float ty = XposedHelpers.getFloatField(help, "textY");
+                                        int ky = XposedHelpers.getIntField(key, "y");
                                         if (ts > 0f) {
                                             cachedCompNumTextSize = ts;
                                         }
                                         if (sts > 0f) {
                                             cachedCompNumSubTextSize = sts;
                                         }
+                                        if (ty > 0f) {
+                                            cachedCompNumTextYOffset = ty - ky;
+                                        }
                                     } else {
-                                        // English mode: lock companion number font size to exact Japanese-mode value
+                                        // English mode: lock companion number font size & vertical baseline to exact Japanese-mode values
                                         if (cachedCompNumTextSize > 0f) {
                                             XposedHelpers.setFloatField(help, "textSize", cachedCompNumTextSize);
                                         }
                                         if (cachedCompNumSubTextSize > 0f) {
                                             XposedHelpers.setFloatField(help, "subTextSize", cachedCompNumSubTextSize);
+                                        }
+                                        if (!Float.isNaN(cachedCompNumTextYOffset)) {
+                                            int ky = XposedHelpers.getIntField(key, "y");
+                                            XposedHelpers.setFloatField(help, "textY", ky + cachedCompNumTextYOffset);
                                         }
                                     }
                                 } catch (Throwable ignored) {
@@ -551,7 +561,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.2.1: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.2.2: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -774,14 +784,21 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             Constructor<?> copyCtor = keyClass.getConstructor(keyClass);
             Object expandedArr = Array.newInstance(keyClass, 32);
 
+            List<Object> liveList = new ArrayList<>(20);
             for (int i = 0; i < 20; i++) {
-                Array.set(expandedArr, i, Array.get(rawArr, i));
+                Object k = Array.get(rawArr, i);
+                Array.set(expandedArr, i, k);
+                if (k != null) {
+                    liveList.add(k);
+                }
             }
 
             ListSnapshot ls = snap.primaryListSnap;
+            Object[][] liveGrid = organizeAs4x5(liveList);
+            Object[][] refGrid = (liveGrid != null) ? liveGrid : ls.grid4x5;
             int standardCenterBackIndex = 0;
             try {
-                Object midCenter = ls.grid4x5[1][2];
+                Object midCenter = refGrid[1][2];
                 if (midCenter != null) {
                     standardCenterBackIndex = XposedHelpers.getIntField(midCenter, "backIndex");
                 }
@@ -791,7 +808,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             for (int r = 0; r < 4; r++) {
                 for (int c = 0; c < 3; c++) {
                     int syntheticCode = COMPANION_CODE_BASE - idx;
-                    Object template = ls.grid4x5[r][c + 1];
+                    Object template = refGrid[r][c + 1];
                     Object compKey;
                     String commitText;
 
