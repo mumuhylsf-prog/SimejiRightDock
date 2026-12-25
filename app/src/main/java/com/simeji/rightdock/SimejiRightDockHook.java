@@ -71,8 +71,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static final String CLS_KEY_DRAW_HELP = "jp.baidu.simeji.keyboard.SimejiKeyboardView$KeyDrawHelp";
     /** Fixed 72dp pet/recommend container above toolbar in res/layout/input_main_layout.xml */
     private static final int ID_UPPER_PET_BAR = 0x7f0a09d5;
-    /** Main toolbar/candidate RelativeLayout in res/layout/input_main_layout.xml */
-    private static final int ID_TOOLBAR_CONTAINER = 0x7f0a0767;
+    /** Top bar RelativeLayout in res/layout/top_bar_view.xml (never the whole keyboard container!) */
+    private static final int ID_TOP_BAR_VIEW = 0x7f0a088b;
     private static final String FLICK_BUBBLE_TAG = "SIMEJI_COMPANION_FLICK_BUBBLE";
 
     private static final String[] KEY_LIST_FIELDS = {"mKeys", "m2019Keys", "m2019NoPaddingKeys"};
@@ -1096,15 +1096,15 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             if (upperBar != null) {
                 collapseView(upperBar);
             }
-            View toolbarContainer = root.findViewById(ID_TOOLBAR_CONTAINER);
-            if (toolbarContainer != null) {
-                int compactH = dpToPx(root.getContext(), 40);
-                ViewGroup.LayoutParams lp = toolbarContainer.getLayoutParams();
-                if (lp != null && lp.height != compactH) {
+            View topBar = root.findViewById(ID_TOP_BAR_VIEW);
+            if (topBar != null) {
+                int compactH = dpToPx(root.getContext(), 42);
+                ViewGroup.LayoutParams lp = topBar.getLayoutParams();
+                if (lp != null && lp.height > compactH) {
                     lp.height = compactH;
-                    toolbarContainer.setLayoutParams(lp);
+                    topBar.setLayoutParams(lp);
                 }
-                scaleToolbarIcons(toolbarContainer, 0.78f, 0);
+                scaleToolbarIcons(topBar, 0.80f, 0);
             }
         }
         String clsName = root.getClass().getName();
