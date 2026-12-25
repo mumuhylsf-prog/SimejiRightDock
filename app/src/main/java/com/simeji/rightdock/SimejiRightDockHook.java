@@ -71,6 +71,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static final String CLS_KEY_DRAW_HELP = "jp.baidu.simeji.keyboard.SimejiKeyboardView$KeyDrawHelp";
     /** Fixed 72dp pet/recommend container above toolbar in res/layout/input_main_layout.xml */
     private static final int ID_UPPER_PET_BAR = 0x7f0a09d5;
+    /** Main toolbar/candidate RelativeLayout in res/layout/input_main_layout.xml */
+    private static final int ID_TOOLBAR_CONTAINER = 0x7f0a0767;
     private static final String FLICK_BUBBLE_TAG = "SIMEJI_COMPANION_FLICK_BUBBLE";
 
     private static final String[] KEY_LIST_FIELDS = {"mKeys", "m2019Keys", "m2019NoPaddingKeys"};
@@ -623,8 +625,10 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             }
                         }
 
-                        // Always assign non-colliding synthetic code & clear shift metadata
+                        // Always assign non-colliding synthetic code & clear shift/backIndex metadata
+                        // so Simeji NEVER mistakes companion '0' for ^_^ / dakuten on input clear!
                         XposedHelpers.setObjectField(compKey, "codes", new int[]{syntheticCode});
+                        XposedHelpers.setIntField(compKey, "backIndex", -1);
                         XposedHelpers.setIntField(compKey, "shiftCode", 0);
                         XposedHelpers.setObjectField(compKey, "shiftLabel", null);
                         XposedHelpers.setObjectField(compKey, "keyboard", keyboard);
@@ -675,8 +679,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Syncs icon/label/codes changes made by Simeji's setKeyInputStatus (^_^ -> ゛゜小,
-     * 123 -> カナ, ␣ -> 変換) between mKeys, m2019Keys, and m2019NoPaddingKeys, then redraws.
+     * Bidirectionally syncs icon/label/codes changes made by Simeji's setKeyInputStatus
+     * (^_^ <-> ゛゜小, 123 <-> カナ, ␣ <-> 変換) between mKeys, m2019Keys, and m2019NoPaddingKeys,
+     * copying whichever list actually changed from the initial snapshot without overwriting it.
      */
     private void syncComposingKeyStateAndRedraw(View kbdView, ClassLoader cl) {
         try {
@@ -687,11 +692,15 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             if (keyboard == null) {
                 return;
             }
+            KeyboardMultiListSnapshot snap = KEYBOARD_SNAPSHOTS.get(keyboard);
             List<Object> baseList = getKeyListField(keyboard, "mKeys");
             List<Object> k2019 = getKeyListField(keyboard, "m2019Keys");
             List<Object> kNoPad = getKeyListField(keyboard, "m2019NoPaddingKeys");
 
             if (baseList != null && k2019 != null && baseList.size() >= 20 && k2019.size() >= 20) {
+                ListSnapshot baseSnap = snap != null ? snap.listSnapshots.get("mKeys") : null;
+                ListSnapshot k2019Snap = snap != null ? snap.listSnapshots.get("m2019Keys") : null;
+
                 for (int i = 0; i < 20; i++) {
                     Object a = baseList.get(i);
                     Object b = k2019.get(i);
@@ -702,20 +711,41 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     Drawable iconB = (Drawable) XposedHelpers.getObjectField(b, "icon");
                     CharSequence lblA = (CharSequence) XposedHelpers.getObjectField(a, "label");
                     CharSequence lblB = (CharSequence) XposedHelpers.getObjectField(b, "label");
-                    boolean iconDiff = iconA != iconB;
-                    boolean lblDiff = (lblA == null ? lblB != null : !lblA.equals(lblB));
-                    if (iconDiff || lblDiff) {
-                        // Copy updated visual state from mKeys -> m2019Keys & m2019NoPaddingKeys
-                        XposedHelpers.setObjectField(b, "icon", iconA);
-                        XposedHelpers.setObjectField(b, "label", lblA);
-                        XposedHelpers.setObjectField(b, "codes", XposedHelpers.getObjectField(a, "codes"));
-                        resetKeyHelp(b, cl, false);
-                        if (kNoPad != null && i < kNoPad.size() && kNoPad.get(i) != null) {
-                            Object c = kNoPad.get(i);
-                            XposedHelpers.setObjectField(c, "icon", iconA);
-                            XposedHelpers.setObjectField(c, "label", lblA);
-                            XposedHelpers.setObjectField(c, "codes", XposedHelpers.getObjectField(a, "codes"));
-                            resetKeyHelp(c, cl, false);
+
+                    boolean aChanged = baseSnap != null && (iconA != baseSnap.lastIcons[i]
+                            || !eq(lblA, baseSnap.lastLabels[i]));
+                    boolean bChanged = k2019Snap != null && (iconB != k2019Snap.lastIcons[i]
+                            || !eq(lblB, k2019Snap.lastLabels[i]));
+
+                    Object src = null;
+                    if (aChanged && !bChanged) {
+                        src = a;
+                    } else if (bChanged && !aChanged) {
+                        src = b;
+                    }
+
+                    if (src != null) {
+                        Drawable newIcon = (Drawable) XposedHelpers.getObjectField(src, "icon");
+                        CharSequence newLbl = (CharSequence) XposedHelpers.getObjectField(src, "label");
+                        Object newCodes = XposedHelpers.getObjectField(src, "codes");
+
+                        for (Object dst : new Object[]{a, b, (kNoPad != null && i < kNoPad.size()) ? kNoPad.get(i) : null}) {
+                            if (dst != null && dst != src) {
+                                XposedHelpers.setObjectField(dst, "icon", newIcon);
+                                XposedHelpers.setObjectField(dst, "label", newLbl);
+                                XposedHelpers.setObjectField(dst, "codes", newCodes);
+                            }
+                            if (dst != null) {
+                                resetKeyHelp(dst, cl, false);
+                            }
+                        }
+                        if (baseSnap != null) {
+                            baseSnap.lastIcons[i] = newIcon;
+                            baseSnap.lastLabels[i] = newLbl;
+                        }
+                        if (k2019Snap != null) {
+                            k2019Snap.lastIcons[i] = newIcon;
+                            k2019Snap.lastLabels[i] = newLbl;
                         }
                     }
                 }
@@ -725,6 +755,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
             kbdView.invalidate();
         }
+    }
+
+    private static boolean eq(CharSequence a, CharSequence b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return a.toString().equals(b.toString());
     }
 
     private void restoreMultiListSnapshot(Object keyboard, KeyboardMultiListSnapshot snap, ClassLoader cl) {
@@ -911,9 +947,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         int kw = XposedHelpers.getIntField(key, "width");
         int bubbleW = dpToPx(ims, 56);
         int bubbleH = dpToPx(ims, 52);
+        int shift = dpToPx(ims, 14);
+        int dxOff = (dir == 1) ? -shift : ((dir == 3) ? shift : 0);
+        int dyOff = (dir == 2) ? -shift : ((dir == 4) ? shift : 0);
 
-        int bx = (kbdLoc[0] - frameLoc[0]) + kbdView.getPaddingLeft() + kx + (kw - bubbleW) / 2;
-        int by = (kbdLoc[1] - frameLoc[1]) + kbdView.getPaddingTop() + ky - bubbleH - dpToPx(ims, 6);
+        int bx = (kbdLoc[0] - frameLoc[0]) + kbdView.getPaddingLeft() + kx + (kw - bubbleW) / 2 + dxOff;
+        int by = (kbdLoc[1] - frameLoc[1]) + kbdView.getPaddingTop() + ky - bubbleH - dpToPx(ims, 6) + dyOff;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bubble.getLayoutParams();
         lp.leftMargin = Math.max(0, bx);
         lp.topMargin = Math.max(0, by);
@@ -1045,8 +1084,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Collapses Simeji's fixed 72dp upper pet/recommend bar (0x7f0a09d5 in input_main_layout.xml)
-     * plus AiGptAnimalIconView & RecommendTipsView so the top bar is a single compact row.
+     * Collapses Simeji's fixed 72dp upper pet/recommend bar (0x7f0a09d5) AND clamps the
+     * main toolbar/candidate container (0x7f0a0767) to a compact 40dp single row with scaled icons.
      */
     private void compressTopBar(View root, int depth) {
         if (root == null || depth > 12) {
@@ -1056,6 +1095,16 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             View upperBar = root.findViewById(ID_UPPER_PET_BAR);
             if (upperBar != null) {
                 collapseView(upperBar);
+            }
+            View toolbarContainer = root.findViewById(ID_TOOLBAR_CONTAINER);
+            if (toolbarContainer != null) {
+                int compactH = dpToPx(root.getContext(), 40);
+                ViewGroup.LayoutParams lp = toolbarContainer.getLayoutParams();
+                if (lp != null && lp.height != compactH) {
+                    lp.height = compactH;
+                    toolbarContainer.setLayoutParams(lp);
+                }
+                scaleToolbarIcons(toolbarContainer, 0.78f, 0);
             }
         }
         String clsName = root.getClass().getName();
@@ -1069,6 +1118,21 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             ViewGroup vg = (ViewGroup) root;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 compressTopBar(vg.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
+    private void scaleToolbarIcons(View v, float scale, int depth) {
+        if (v == null || depth > 5) {
+            return;
+        }
+        if (v instanceof android.widget.ImageView) {
+            v.setScaleX(scale);
+            v.setScaleY(scale);
+        } else if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                scaleToolbarIcons(vg.getChildAt(i), scale, depth + 1);
             }
         }
     }
@@ -1237,12 +1301,19 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         final Object[][] center3x4Keys;
         final int[] rowY = new int[4];
         final int[] rowH = new int[4];
+        final Drawable[] lastIcons = new Drawable[20];
+        final CharSequence[] lastLabels = new CharSequence[20];
 
         ListSnapshot(List<Object> keys, Object[][] grid4x5) {
             this.originalKeys = new ArrayList<>(keys);
             this.originalGeoms = new ArrayList<>(keys.size());
-            for (Object k : keys) {
+            for (int i = 0; i < keys.size(); i++) {
+                Object k = keys.get(i);
                 this.originalGeoms.add(new KeyGeom(k));
+                if (i < 20) {
+                    this.lastIcons[i] = (Drawable) XposedHelpers.getObjectField(k, "icon");
+                    this.lastLabels[i] = (CharSequence) XposedHelpers.getObjectField(k, "label");
+                }
             }
             this.grid4x5 = grid4x5;
             this.center3x4Keys = new Object[4][3];
