@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Paint;
@@ -138,6 +139,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile int lastCompanionFlickDir = -1;
     private static volatile Runnable pendingFlowerRunnable = null;
     private static volatile WeakReference<View> pendingFlowerViewRef = new WeakReference<>(null);
+    private static final ThreadLocal<Boolean> IN_KEYBOARD_DRAW = new ThreadLocal<>();
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -154,7 +156,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.0.4 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.0.5 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -325,7 +327,76 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        log("Hooked SimejiKeyboardView (v4.0.4: 100% native Simeji flick & input).");
+        XposedHelpers.findAndHookMethod(
+                kbdViewClass,
+                "onDraw",
+                Canvas.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        IN_KEYBOARD_DRAW.set(Boolean.TRUE);
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        IN_KEYBOARD_DRAW.set(Boolean.FALSE);
+                    }
+                });
+
+        // Suppress the blue key-preview / long-press popup on 1..9 when main keyboard is 123
+        Class<?> keyClass = XposedHelpers.findClassIfExists(CLS_KEY, cl);
+        try {
+            XposedHelpers.findAndHookMethod(
+                    kbdViewClass,
+                    "showPreview",
+                    int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (shouldSuppressNumberPreview((View) param.thisObject, (Integer) param.args[0])) {
+                                param.setResult(null);
+                            }
+                        }
+                    });
+        } catch (Throwable ignored) {
+        }
+        if (keyClass != null) {
+            try {
+                XposedHelpers.findAndHookMethod(
+                        kbdViewClass,
+                        "openPopupIfRequired",
+                        keyClass,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (isDigit1To9KeyOnNumberMain(param.args[0])) {
+                                    param.setResult(Boolean.FALSE);
+                                }
+                            }
+                        });
+            } catch (Throwable ignored) {
+            }
+            Class<?> kbdDClass = XposedHelpers.findClassIfExists("com.adamrocker.android.input.simeji.kbd.d", cl);
+            if (kbdDClass != null) {
+                try {
+                    XposedHelpers.findAndHookMethod(
+                            kbdDClass,
+                            "V",
+                            keyClass,
+                            new XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam param) {
+                                    if (isDigit1To9KeyOnNumberMain(param.args[0])) {
+                                        param.setResult(null);
+                                    }
+                                }
+                            });
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        log("Hooked SimejiKeyboardView (v4.0.5: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -336,7 +407,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!isDualActive || RESUMED_ACTIVITIES.get() > 0 || activeImsRef.get() == null) {
+                        // Only scale text during SimejiKeyboardView.onDraw so native flick flowers,
+                        // candidate bar, and toolbar keep their 100% native Simeji font size!
+                        if (!isDualActive || !Boolean.TRUE.equals(IN_KEYBOARD_DRAW.get())) {
                             return;
                         }
                         float scale = config.getFontScale();
@@ -1056,21 +1129,62 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         return (ch >= '\u3041' && ch <= '\u3096') || ch == 'ー' || ch == '、' || ch == '。';
     }
 
+    private boolean isActiveKeyboardNumber() {
+        Object kbd = activeKeyboardRef.get();
+        if (kbd == null) {
+            return false;
+        }
+        KeyboardMultiListSnapshot snap = KEYBOARD_SNAPSHOTS.get(kbd);
+        return snap != null && snap.isNumberKeyboard;
+    }
+
+    private boolean isDigit1To9KeyOnNumberMain(Object key) {
+        if (!isDualActive || key == null || !isActiveKeyboardNumber()) {
+            return false;
+        }
+        try {
+            int[] codes = (int[]) XposedHelpers.getObjectField(key, "codes");
+            if (codes != null && codes.length > 0) {
+                int code = codes[0];
+                return code >= '1' && code <= '9';
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private boolean shouldSuppressNumberPreview(View kbdView, int keyIndex) {
+        if (!isDualActive || !isActiveKeyboardNumber() || keyIndex < 0) {
+            return false;
+        }
+        try {
+            Object[] keys = (Object[]) XposedHelpers.callMethod(kbdView, "getKeys");
+            if (keys != null && keyIndex < keys.length) {
+                return isDigit1To9KeyOnNumberMain(keys[keyIndex]);
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     private void ensureHiraganaConverterMode(ClassLoader cl) {
         try {
             Class<?> f2bCls = XposedHelpers.findClassIfExists("F2.b", cl);
-            Class<?> eventCls = XposedHelpers.findClassIfExists("jp.co.omronsoft.openwnn.OpenWnnEvent", cl);
-            if (f2bCls == null || eventCls == null) {
+            if (f2bCls == null) {
                 return;
             }
             Object engine = XposedHelpers.getStaticObjectField(f2bCls, "b");
             if (engine == null) {
                 return;
             }
-            int changeModeCode = XposedHelpers.getStaticIntField(eventCls, "CHANGE_MODE");
-            int kana12Mode = (Integer) XposedHelpers.callMethod(engine, "OpenWnnJAJP_ENGINE_MODE_OPT_TYPE_12KEY");
-            Object modeEvent = XposedHelpers.newInstance(eventCls, changeModeCode, kana12Mode);
-            XposedHelpers.callMethod(engine, "onEvent", modeEvent);
+            try {
+                XposedHelpers.setBooleanField(engine, "mDirectInputMode", false);
+            } catch (Throwable ignored) {
+            }
+            try {
+                XposedHelpers.callMethod(engine, "changeEngineMode", 0); // ENGINE_MODE_DEFAULT (Hiragana mConverterJAJP)
+            } catch (Throwable ignored) {
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -1089,17 +1203,20 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 return false;
             }
 
-            // Check whether OpenWnn currently has composing text (LAYER1 non-empty)
-            boolean hasComposing = false;
+            // Check whether OpenWnn currently has composing text in LAYER0 or LAYER1
+            int size0 = 0;
+            int size1 = 0;
             try {
                 Object composingText = XposedHelpers.getObjectField(engine, "mComposingText");
                 if (composingText != null) {
-                    int len = (Integer) XposedHelpers.callMethod(composingText, "size", 1);
-                    hasComposing = len > 0;
+                    size0 = (Integer) XposedHelpers.callMethod(composingText, "size", 0);
+                    size1 = (Integer) XposedHelpers.callMethod(composingText, "size", 1);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                log("mComposingText inspect error: " + t);
             }
 
+            boolean hasComposing = (size0 > 0 || size1 > 0);
             if (hasComposing) {
                 ensureHiraganaConverterMode(cl);
                 Object table = cachedKanaReplaceTable;
@@ -1108,8 +1225,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 }
                 int replaceCode = XposedHelpers.getStaticIntField(eventCls, "REPLACE_CHAR");
                 Object replaceEvent = XposedHelpers.newInstance(eventCls, replaceCode, table);
-                XposedHelpers.callMethod(engine, "onEvent", replaceEvent);
+                Object handled = XposedHelpers.callMethod(engine, "onEvent", replaceEvent);
                 triggerImmediateCandidateUpdate(cl);
+                log("dakuten REPLACE_CHAR size0=" + size0 + " size1=" + size1 + " handled=" + handled);
                 return true;
             }
 
@@ -1117,7 +1235,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             int changeModeCode = XposedHelpers.getStaticIntField(eventCls, "CHANGE_MODE");
             int symbolMode = (Integer) XposedHelpers.callMethod(engine, "OpenWnnJAJP_ENGINE_MODE_SYMBOL");
             Object modeEvent = XposedHelpers.newInstance(eventCls, changeModeCode, symbolMode);
-            XposedHelpers.callMethod(engine, "onEvent", modeEvent);
+            Object handled = XposedHelpers.callMethod(engine, "onEvent", modeEvent);
+            log("kaomoji CHANGE_MODE_SYMBOL size0=" + size0 + " size1=" + size1 + " handled=" + handled);
             return true;
         } catch (Throwable t) {
             log("dispatchNativeDakutenOrKaomoji error: " + t);
@@ -1135,6 +1254,10 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             Object engine = XposedHelpers.getStaticObjectField(f2bCls, "b");
             if (engine == null) {
                 return;
+            }
+            try {
+                XposedHelpers.callMethod(engine, "updatePrediction");
+            } catch (Throwable ignored) {
             }
             int updateCode = XposedHelpers.getStaticIntField(eventCls, "UPDATE_CANDIDATE");
             Object updateEvent = XposedHelpers.newInstance(eventCls, updateCode);
