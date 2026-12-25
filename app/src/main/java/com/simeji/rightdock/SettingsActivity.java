@@ -62,7 +62,7 @@ public class SettingsActivity extends Activity {
         statusBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
         statusBanner.setTextSize(14f);
         if (lsposedActive) {
-            statusBanner.setText("LSPosed 配置同步已就绪（v1.3.0 8列双键盘模式）。\n两侧功能栏置外、中间双九宫格、等高对齐；横屏与外屏保持系统默认。");
+            statusBanner.setText("LSPosed 配置同步已就绪（v2.0.0 原生 8 列键盘引擎注入）。\n完整保留 Simeji 原版顶栏/底栏/皮肤/所有按键逻辑，仅扩展中间为双 3×4 键盘。");
             statusBanner.setBackgroundColor(Color.parseColor("#1F2E7D32"));
             statusBanner.setTextColor(Color.parseColor("#4CAF50"));
         } else {
@@ -80,41 +80,49 @@ public class SettingsActivity extends Activity {
         screenInfo.setText(buildScreenInfoText(current));
         root.addView(screenInfo, marginBottom(dp(16)));
 
-        // 3. Core Dual-Keyboard Controls
-        addSectionTitle(root, "左右双键盘设置");
+        // 3. Core Controls
+        addSectionTitle(root, "原生 8 列双键盘");
 
         Switch enableSwitch = addSwitchRow(
                 root,
-                "启用大屏左右双键盘",
-                "大屏竖屏展开时启用（一侧 Simeji 九键 + 另一侧原生数字与功能键盘）；横屏自动使用系统默认",
+                "启用大屏竖屏 8 列双键盘",
+                "大屏竖屏展开时生效（外围保留原版 Simeji，中间左假名/英语 + 右数字）；横屏与外屏自动恢复系统默认",
                 current.enabled);
         enableSwitch.setOnCheckedChangeListener((btn, checked) -> {
             prefs.edit().putBoolean(PrefsConfig.KEY_ENABLED, checked).apply();
             screenInfo.setText(buildScreenInfoText(PrefsConfig.from(prefs)));
         });
 
+        Switch swapOn123Switch = addSwitchRow(
+                root,
+                "按「123」切换模式时顺带交换左右",
+                "保留 Simeji 原版 123 功能与数字功能列，同时将左右两个 3×4 键盘互换",
+                current.swapOn123);
+        swapOn123Switch.setOnCheckedChangeListener((btn, checked) ->
+                prefs.edit().putBoolean(PrefsConfig.KEY_SWAP_ON_123, checked).apply());
+
+        Switch swapBtnSwitch = addSwitchRow(
+                root,
+                "顶部显示「⇄」纯交换按钮",
+                "仅交换左右位置，不改变当前输入模式（与 123 键完全独立）",
+                current.showSwapButton);
+        swapBtnSwitch.setOnCheckedChangeListener((btn, checked) ->
+                prefs.edit().putBoolean(PrefsConfig.KEY_SHOW_SWAP_BUTTON, checked).apply());
+
         Switch defaultRightSwitch = addSwitchRow(
                 root,
-                "默认将 Simeji 放在右侧（关闭则在左侧）",
-                "关闭时：左 Simeji 九键 + 右数字键盘（按键弹窗零偏移）；开启时：左数字键盘 + 右 Simeji 九键",
-                current.defaultSimejiOnRight);
+                "默认将假名/英语放在右侧",
+                "关闭：左假名 + 右数字；开启：左数字 + 右假名",
+                current.defaultKanaOnRight);
         defaultRightSwitch.setOnCheckedChangeListener((btn, checked) ->
-                prefs.edit().putBoolean(PrefsConfig.KEY_DEFAULT_SIMEJI_ON_RIGHT, checked).apply());
+                prefs.edit().putBoolean(PrefsConfig.KEY_DEFAULT_KANA_ON_RIGHT, checked).apply());
 
-        Switch swap123Switch = addSwitchRow(
-                root,
-                "按 Simeji 的「123」键直接交换左右键盘",
-                "开启后，点任意一侧的「123」或顶部「⇄」都可直接互换左右两半键盘",
-                current.swapOnSimeji123);
-        swap123Switch.setOnCheckedChangeListener((btn, checked) ->
-                prefs.edit().putBoolean(PrefsConfig.KEY_SWAP_ON_SIMEJI_123, checked).apply());
-
-        // 4. Appearance & Font Scale
-        addSectionTitle(root, "字体、圆角与底栏");
+        // 4. Visual Polish
+        addSectionTitle(root, "字号、圆角、中缝与底栏");
 
         TextView fontLabel = new TextView(this);
         fontLabel.setTextSize(15f);
-        fontLabel.setText("Simeji 按键字体缩放：" + current.fontScalePercent + "%（默认 65%，与右侧数字键盘齐平）");
+        fontLabel.setText("大屏按键字体缩放：" + current.fontScalePercent + "%（默认 72%）");
         root.addView(fontLabel, marginBottom(dp(4)));
 
         SeekBar fontSeek = new SeekBar(this);
@@ -124,7 +132,7 @@ public class SettingsActivity extends Activity {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 int pct = 45 + progress;
-                fontLabel.setText("Simeji 按键字体缩放：" + pct + "%（默认 65%，与右侧数字键盘齐平）");
+                fontLabel.setText("大屏按键字体缩放：" + pct + "%（默认 72%）");
                 if (fromUser) {
                     prefs.edit().putInt(PrefsConfig.KEY_FONT_SCALE_PERCENT, pct).apply();
                 }
@@ -151,20 +159,39 @@ public class SettingsActivity extends Activity {
         });
         root.addView(cornerSeek, marginBottom(dp(12)));
 
+        TextView gapLabel = new TextView(this);
+        gapLabel.setTextSize(15f);
+        gapLabel.setText("左右键盘中缝间距：" + current.centerGapDp + " dp");
+        root.addView(gapLabel, marginBottom(dp(4)));
+
+        SeekBar gapSeek = new SeekBar(this);
+        gapSeek.setMax(24);
+        gapSeek.setProgress(Math.min(24, current.centerGapDp));
+        gapSeek.setOnSeekBarChangeListener(new SimpleSeekListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                gapLabel.setText("左右键盘中缝间距：" + progress + " dp");
+                if (fromUser) {
+                    prefs.edit().putInt(PrefsConfig.KEY_CENTER_GAP_DP, progress).apply();
+                }
+            }
+        });
+        root.addView(gapSeek, marginBottom(dp(12)));
+
         Switch blendNavSwitch = addSwitchRow(
                 root,
                 "优化底部原生黑条（保留导航栏与切键盘按钮）",
-                "将原生底部导航栏纯黑底色融合为与键盘一致的深灰/浅灰",
+                "不去除底部导航栏，将生硬纯黑底色融合为键盘一致的深灰/浅灰",
                 current.blendNavBar);
         blendNavSwitch.setOnCheckedChangeListener((btn, checked) ->
                 prefs.edit().putBoolean(PrefsConfig.KEY_BLEND_NAV_BAR, checked).apply());
 
-        // 5. Threshold & Compatibility
-        addSectionTitle(root, "大屏阈值与兼容性");
+        // 5. Threshold & Debug
+        addSectionTitle(root, "触发阈值与调试");
 
         TextView thresholdLabel = new TextView(this);
         thresholdLabel.setTextSize(15f);
-        thresholdLabel.setText("大屏判定阈值：" + current.thresholdDp + " dp（折叠屏展开通常为 600~840 dp）");
+        thresholdLabel.setText("大屏判定阈值：" + current.thresholdDp + " dp");
         root.addView(thresholdLabel, marginBottom(dp(4)));
 
         SeekBar thresholdSeek = new SeekBar(this);
@@ -175,7 +202,7 @@ public class SettingsActivity extends Activity {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 int dpVal = 400 + progress * 20;
-                thresholdLabel.setText("大屏判定阈值：" + dpVal + " dp（折叠屏展开通常为 600~840 dp）");
+                thresholdLabel.setText("大屏判定阈值：" + dpVal + " dp");
                 if (fromUser) {
                     prefs.edit().putInt(PrefsConfig.KEY_THRESHOLD_DP, dpVal).apply();
                     screenInfo.setText(buildScreenInfoText(PrefsConfig.from(prefs)));
@@ -184,18 +211,10 @@ public class SettingsActivity extends Activity {
         });
         root.addView(thresholdSeek, marginBottom(dp(12)));
 
-        Switch spoofSwitch = addSwitchRow(
-                root,
-                "伪装输入法屏幕宽度（推荐开启）",
-                "让 Simeji 按半屏宽度精准排版，避免按键裁切与平板超大资源错配",
-                current.spoofDisplayWidth);
-        spoofSwitch.setOnCheckedChangeListener((btn, checked) ->
-                prefs.edit().putBoolean(PrefsConfig.KEY_SPOOF_DISPLAY_WIDTH, checked).apply());
-
         Switch debugSwitch = addSwitchRow(
                 root,
                 "输出调试日志到 LSPosed",
-                "排查问题时开启，可在 LSPosed 日志查看 [SimejiRightDock] 输出",
+                "排查问题时开启，在 LSPosed 日志中查看 [SimejiRightDock] 输出",
                 current.debugLog);
         debugSwitch.setOnCheckedChangeListener((btn, checked) -> {
             prefs.edit().putBoolean(PrefsConfig.KEY_DEBUG_LOG, checked).apply();
@@ -205,7 +224,7 @@ public class SettingsActivity extends Activity {
         // 6. Test Box
         addSectionTitle(root, "实时测试区");
         EditText testInput = new EditText(this);
-        testInput.setHint("点击此处唤起 Simeji，测试左右双键盘与「123」交换...");
+        testInput.setHint("点击此处唤起 Simeji，测试原生 8 列双键盘...");
         testInput.setInputType(InputType.TYPE_CLASS_TEXT);
         root.addView(testInput, marginBottom(dp(12)));
 
@@ -242,7 +261,7 @@ public class SettingsActivity extends Activity {
                 : (isLandscape
                 ? "当前横屏 → 自动使用系统默认"
                 : (willTrigger
-                ? ("已命中大屏竖屏 → 启用左右双键盘（每侧 " + (wPx / 2) + " px）")
+                ? ("已命中大屏竖屏 → 启用原生 8 列双键盘（单列约 " + (wPx / 8) + " px）")
                 : "未命中大屏阈值（外屏保持全宽）"));
         return "当前屏幕：" + wPx + "×" + hPx + " px（宽 " + wDp + " dp，最小宽 " + swDp + " dp）\n"
                 + "当前状态：" + status;
