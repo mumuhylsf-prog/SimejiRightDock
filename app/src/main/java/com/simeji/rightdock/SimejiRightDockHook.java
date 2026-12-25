@@ -5,22 +5,16 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorFilter;
 import android.graphics.Outline;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
-import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.view.Display;
-import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
@@ -30,7 +24,6 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.FrameLayout;
-import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
@@ -53,15 +46,17 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * Native 32-key Simeji dual-keyboard hook (v3.2.0):
+ * 100% Native Simeji Component 32-key dual-keyboard hook (v4.0.0):
  *
- * - Keeps Keyboard.mKeys / m2019Keys / m2019NoPaddingKeys at EXACTLY 20 keys (so
- *   keyboard.getKeys().size() == 20 ALWAYS! Simeji's ^_^ -> ゛゜小, 123 -> カナ, ␣ -> 変換
- *   work 100% natively and companion '0' can NEVER be overwritten as ^_^).
- * - Expands ONLY SimejiKeyboardView.mKeys (Key[20] -> Key[32]) in setKeyboard() after-hook,
- *   so Simeji's own native onDrawKeys2019 draws all 32 keys with identical skin, font, and keycaps.
- * - Preloads Simeji's real keyboard_12key_simeji_symbol_port_2019 XML on first launch so
- *   @ 0 # show authentic Simeji sub-labels (& @ ~ ..., + 0 = %, . # ^ ,) immediately.
+ * - ZERO custom hand-drawn views, ZERO custom Canvas/Path petals, ZERO raw commitText bypasses.
+ * - Key rendering: Simeji's own SimejiKeyboardView.mKeys[0..31] drawn by native onDrawKeys2019,
+ *   while Keyboard.mKeys / m2019Keys / m2019NoPaddingKeys stay at EXACTLY 20 keys so Simeji's
+ *   internal composing indexing (^_^ -> ゛゜小, 123 -> カナ, ␣ -> 変換) is 100% native.
+ * - Flick flower popup: directly invokes Simeji's own com.adamrocker.android.input.simeji.kbd.a
+ *   native methods V(Key), c1(a$a[], boolean), d1(a$a, boolean), f1() using Simeji's own
+ *   skin-themed a$a Drawables from a.g2.
+ * - Key input & sound/haptics/composing: directly invokes Simeji's own d.u(char) and
+ *   OnKeyboardActionListener.onPress/onKey/onRelease.
  */
 public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
@@ -71,11 +66,11 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static final String CLS_SIMEJI_KBD = "jp.baidu.simeji.keyboard.SimejiKeyboard";
     private static final String CLS_SIMEJI_KBD_VIEW = "jp.baidu.simeji.keyboard.SimejiKeyboardView";
     private static final String CLS_KEY_DRAW_HELP = "jp.baidu.simeji.keyboard.SimejiKeyboardView$KeyDrawHelp";
+    private static final String CLS_FLICK_PETAL = "com.adamrocker.android.input.simeji.kbd.a$a";
 
     private static final String[] ALL_LIST_FIELDS = {"mKeys", "m2019Keys", "m2019NoPaddingKeys"};
 
     private static final int COMPANION_CODE_BASE = -90001;
-    private static final String FLICK_FLOWER_TAG = "SIMEJI_COMPANION_FLICK_FLOWER";
 
     private static final String[][] NUM_LABELS = {
             {"1", "2", "3"},
@@ -86,7 +81,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
     /**
      * Exact native Simeji 123 flick table:
-     * - 1..9 are plain single-tap digits (null = no flick flower, matching native Simeji).
+     * - 1..9 are plain single-tap digits (null = no flower).
      * - @, 0, # have 3-way flick {center, left, up, right, down(null)}.
      */
     private static final String[][][] NUM_FLICK = {
@@ -135,6 +130,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile boolean preloadedNumTried = false;
 
     private static volatile Object pressedCompanionKey = null;
+    private static volatile Object activeNativePetals = null; // a$a[]
     private static volatile float companionDownX = 0f;
     private static volatile float companionDownY = 0f;
     private static volatile int lastCompanionFlickDir = -1;
@@ -154,7 +150,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v3.2.0 (Keyboard=20, View.mKeys=32) in package: " + lpparam.packageName);
+        log("Loaded v4.0.0 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -293,7 +289,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             reloadAndUpdateState(ims);
                         }
 
-                        // Step 1: Reposition ONLY the 20 original keys inside Keyboard (size stays 20!)
                         reposition20KeysOnKeyboard(kbdView.getContext(), keyboard, cl, true);
                     }
 
@@ -304,8 +299,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                         if (keyboard == null || !isDualActive) {
                             return;
                         }
-                        // Step 2: Expand ONLY SimejiKeyboardView.mKeys (Key[20] -> Key[32])
-                        // so Simeji natively renders all 32 keys while Keyboard.getKeys() stays 20!
                         expandViewKeysTo32(kbdView, keyboard, cl);
                     }
                 });
@@ -322,13 +315,13 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                         }
                         View kbdView = (View) param.thisObject;
                         MotionEvent ev = (MotionEvent) param.args[0];
-                        if (handleCompanionKeyTouch(kbdView, ev)) {
+                        if (handleCompanionKeyTouch(kbdView, ev, cl)) {
                             param.setResult(Boolean.TRUE);
                         }
                     }
                 });
 
-        log("Hooked SimejiKeyboardView (v3.2.0: Keyboard=20, View.mKeys=32).");
+        log("Hooked SimejiKeyboardView (v4.0.0: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -379,10 +372,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         return active;
     }
 
-    /**
-     * Preloads Simeji's authentic keyboard_12key_simeji_symbol_port_2019 XML once on startup
-     * so @ 0 # show Simeji's real native sub-labels (& @ ~ ..., + 0 = %, . # ^ ,) from first launch.
-     */
     private void ensurePreloadedNumberKeys(Context context, ClassLoader cl) {
         if (cachedNumCenterKeys != null || preloadedNumTried) {
             return;
@@ -399,7 +388,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             KeyboardMultiListSnapshot numSnap = KeyboardMultiListSnapshot.capture(numKbd);
             if (numSnap != null) {
                 cachedNumCenterKeys = numSnap.primaryListSnap.center3x4Keys;
-                log("Preloaded authentic symbol_port_2019 number keys for first launch.");
             }
         } catch (Throwable t) {
             log("Preload symbol_port_2019 skipped: " + t);
@@ -454,7 +442,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             int rightColW = totalWidth - (colW * 7 + gapPx);
             boolean activeOnRight = snap.isNumberKeyboard ? !kanaOnRight : kanaOnRight;
 
-            // Reposition ONLY the 20 original Key objects in-place (Keyboard lists ALWAYS stay size 20!)
             for (ListSnapshot ls : snap.listSnapshots.values()) {
                 for (int r = 0; r < 4; r++) {
                     applyKeyGeometry(ls.grid4x5[r][0], 0, ls.rowY[r], colW, ls.rowH[r], cl, false);
@@ -486,10 +473,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Expands ONLY SimejiKeyboardView.mKeys from Key[20] to Key[32], keeping indices 0..19 as
-     * Simeji's exact 20 Key references and appending 12 native companion Keyboard$Key objects.
-     */
     private void expandViewKeysTo32(View kbdView, Object keyboard, ClassLoader cl) {
         try {
             KeyboardMultiListSnapshot snap = KEYBOARD_SNAPSHOTS.get(keyboard);
@@ -523,7 +506,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             Constructor<?> copyCtor = keyClass.getConstructor(keyClass);
             Object expandedArr = Array.newInstance(keyClass, 32);
 
-            // Copy original 20 Key references verbatim into indices 0..19
             for (int i = 0; i < 20; i++) {
                 Array.set(expandedArr, i, Array.get(rawArr, i));
             }
@@ -651,7 +633,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
     }
 
-    private boolean handleCompanionKeyTouch(View kbdView, MotionEvent ev) {
+    private boolean handleCompanionKeyTouch(View kbdView, MotionEvent ev, ClassLoader cl) {
         int action = ev.getActionMasked();
         int x = Math.round(ev.getX()) - kbdView.getPaddingLeft();
         int y = Math.round(ev.getY()) - kbdView.getPaddingTop();
@@ -663,14 +645,22 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 companionDownX = ev.getX();
                 companionDownY = ev.getY();
                 lastCompanionFlickDir = 0;
-                kbdView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+
+                // Trigger Simeji's own native key press highlight & sound/haptic
                 try {
                     XposedHelpers.callMethod(hit, "onPressed");
                     XposedHelpers.callMethod(kbdView, "invalidateKey", hit);
+                    Object listener = XposedHelpers.callMethod(kbdView, "getOnKeyboardActionListener");
+                    if (listener != null) {
+                        XposedHelpers.callMethod(listener, "onPress", 0);
+                    }
                 } catch (Throwable ignored) {
+                    kbdView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     kbdView.invalidate();
                 }
-                showNativeFlowerGuide(kbdView, hit, 0);
+
+                // Invoke Simeji's own native flower guide (a.V + a.c1)
+                showNativeSimejiFlower(kbdView, hit, cl);
                 return true;
             }
             return false;
@@ -687,7 +677,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             int dir = computeFlickDirection(dx, dy);
             if (dir != lastCompanionFlickDir) {
                 lastCompanionFlickDir = dir;
-                showNativeFlowerGuide(kbdView, activeKey, dir);
+                updateNativeSimejiFlowerDirection(kbdView, dir);
             }
             return true;
         }
@@ -695,11 +685,16 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             pressedCompanionKey = null;
             lastCompanionFlickDir = -1;
-            hideFlickFlower();
+            dismissNativeSimejiFlower(kbdView);
+
             boolean doCommit = action == MotionEvent.ACTION_UP;
             try {
                 XposedHelpers.callMethod(activeKey, "onReleased", doCommit);
                 XposedHelpers.callMethod(kbdView, "invalidateKey", activeKey);
+                Object listener = XposedHelpers.callMethod(kbdView, "getOnKeyboardActionListener");
+                if (listener != null) {
+                    XposedHelpers.callMethod(listener, "onRelease", 0);
+                }
             } catch (Throwable ignored) {
                 kbdView.invalidate();
             }
@@ -707,12 +702,144 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 float dx = ev.getX() - companionDownX;
                 float dy = ev.getY() - companionDownY;
                 int dir = computeFlickDirection(dx, dy);
-                dispatchCompanionKey(kbdView, activeKey, dir);
+                dispatchCompanionViaNativeSimeji(kbdView, activeKey, dir);
             }
             return true;
         }
 
         return true;
+    }
+
+    /**
+     * Invokes Simeji's own native flick flower popup (com.adamrocker.android.input.simeji.kbd.a):
+     *   1. Builds native a$a[5] array cloning skin Drawables from kbdView.g2
+     *   2. Calls a.V(key) to anchor the flower to the pressed companion key
+     *   3. Calls a.c1(petals, true) to display Simeji's own native green flower
+     */
+    private void showNativeSimejiFlower(View kbdView, Object key, ClassLoader cl) {
+        activeNativePetals = null;
+        CompanionKeyMeta meta = COMPANION_KEYS.get(key);
+        if (meta == null || meta.flickChars == null) {
+            return;
+        }
+        try {
+            Object petalsArr = buildNativePetalsFromSkin(kbdView, meta.flickChars, cl);
+            if (petalsArr == null) {
+                return;
+            }
+            activeNativePetals = petalsArr;
+            // Anchor native DrawingPreviewPlacerView to this key
+            XposedHelpers.callMethod(kbdView, "V", key);
+            // Display Simeji's own native 4-petal flower guide
+            XposedHelpers.callMethod(kbdView, "c1", petalsArr, true);
+        } catch (Throwable t) {
+            log("Native flower show failed: " + t);
+        }
+    }
+
+    private void updateNativeSimejiFlowerDirection(View kbdView, int dir) {
+        Object petalsArr = activeNativePetals;
+        if (petalsArr == null) {
+            return;
+        }
+        try {
+            if (dir == 0) {
+                XposedHelpers.callMethod(kbdView, "c1", petalsArr, true);
+            } else if (dir >= 1 && dir < Array.getLength(petalsArr)) {
+                Object petal = Array.get(petalsArr, dir);
+                if (petal != null) {
+                    XposedHelpers.callMethod(kbdView, "d1", petal, true);
+                }
+            }
+        } catch (Throwable t) {
+            log("Native flower dir update failed: " + t);
+        }
+    }
+
+    private void dismissNativeSimejiFlower(View kbdView) {
+        activeNativePetals = null;
+        try {
+            XposedHelpers.callMethod(kbdView, "f1");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Builds a native a$a[5] array by cloning Simeji's own skin-themed a$a Drawables
+     * from kbdView.g2 (or E2/G2), setting only the character/label for each direction.
+     */
+    private Object buildNativePetalsFromSkin(View kbdView, String[] flickChars, ClassLoader cl) {
+        try {
+            Object templateRow = findTemplatePetalRow(kbdView);
+            if (templateRow == null) {
+                return null;
+            }
+            Class<?> petalCls = XposedHelpers.findClass(CLS_FLICK_PETAL, cl);
+            Constructor<?> ctor = petalCls.getDeclaredConstructor(
+                    int.class, int.class, int.class, Drawable.class, String.class, boolean.class);
+            ctor.setAccessible(true);
+
+            int count = Math.min(5, Array.getLength(templateRow));
+            Object result = Array.newInstance(petalCls, count);
+
+            for (int i = 0; i < count; i++) {
+                String ch = (i < flickChars.length) ? flickChars[i] : null;
+                Object tmpl = Array.get(templateRow, i);
+                if (ch == null || ch.isEmpty() || tmpl == null) {
+                    Array.set(result, i, null);
+                    continue;
+                }
+                int fa = XposedHelpers.getIntField(tmpl, "a");
+                int fb = XposedHelpers.getIntField(tmpl, "b");
+                int fc = XposedHelpers.getIntField(tmpl, "c");
+                Drawable fi = (Drawable) XposedHelpers.getObjectField(tmpl, "i");
+                boolean fg = XposedHelpers.getBooleanField(tmpl, "g");
+
+                Object petal = ctor.newInstance(fa, fb, fc, fi, ch, fg);
+                XposedHelpers.setCharField(petal, "d", ch.charAt(0));
+                XposedHelpers.setObjectField(petal, "e", ch);
+                XposedHelpers.setIntField(petal, "f", XposedHelpers.getIntField(tmpl, "f"));
+                XposedHelpers.setBooleanField(petal, "h", XposedHelpers.getBooleanField(tmpl, "h"));
+                Array.set(result, i, petal);
+            }
+            return result;
+        } catch (Throwable t) {
+            log("buildNativePetalsFromSkin error: " + t);
+            return null;
+        }
+    }
+
+    private Object findTemplatePetalRow(View kbdView) {
+        try {
+            Object g2 = XposedHelpers.getObjectField(kbdView, "g2");
+            if (g2 != null && g2.getClass().isArray()) {
+                int rows = Array.getLength(g2);
+                for (int r = 0; r < rows; r++) {
+                    Object row = Array.get(g2, r);
+                    if (row != null && row.getClass().isArray() && Array.getLength(row) >= 5) {
+                        // Prefer a row where all 5 directions have non-null a$a templates
+                        boolean allPresent = true;
+                        for (int k = 0; k < 5; k++) {
+                            if (Array.get(row, k) == null) {
+                                allPresent = false;
+                                break;
+                            }
+                        }
+                        if (allPresent) {
+                            return row;
+                        }
+                    }
+                }
+                for (int r = 0; r < rows; r++) {
+                    Object row = Array.get(g2, r);
+                    if (row != null && row.getClass().isArray() && Array.getLength(row) >= 4) {
+                        return row;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private int computeFlickDirection(float dx, float dy) {
@@ -752,7 +879,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         return x >= kx && x < kx + kw && y >= ky && y < ky + kh;
     }
 
-    private void dispatchCompanionKey(View kbdView, Object key, int flickDir) {
+    /**
+     * Dispatches companion key input directly through Simeji's own native input pipeline:
+     *   - Kaomoji slot: OnKeyboardActionListener.onKey(48, [48])
+     *   - Single char: d.u(char) (triggers Simeji's native composing, candidates & conversion!)
+     */
+    private void dispatchCompanionViaNativeSimeji(View kbdView, Object key, int flickDir) {
         CompanionKeyMeta meta = COMPANION_KEYS.get(key);
         if (meta == null) {
             return;
@@ -767,74 +899,37 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {
             }
         }
-        InputMethodService ims = activeImsRef.get();
-        if (ims == null) {
-            return;
-        }
         String text = (meta.flickChars != null && flickDir >= 0 && flickDir < meta.flickChars.length
                 && meta.flickChars[flickDir] != null)
                 ? meta.flickChars[flickDir]
                 : meta.commitText;
-        InputConnection ic = ims.getCurrentInputConnection();
-        if (ic != null && text != null && !text.isEmpty()) {
-            ic.commitText(text, 1);
+        if (text == null || text.isEmpty()) {
+            return;
         }
-    }
 
-    /**
-     * Renders Simeji's exact 4-petal green flower flick guide around the pressed key:
-     * - When dir == 0 (holding center): shows all valid directional petals (left/up/right/down)
-     *   pointing inward toward the pressed key, matching Simeji's native flower guide.
-     * - When dir == 1..4 (flicked to a petal): shows ONLY the active petal highlighted.
-     * - Keys without flick (e.g. digits 1..9) show no flower at all (matching native Simeji).
-     */
-    private void showNativeFlowerGuide(View kbdView, Object key, int dir) {
-        CompanionKeyMeta meta = COMPANION_KEYS.get(key);
+        // First try Simeji's own d.u(char) so Kana enters native composing/candidates cleanly
+        if (text.length() == 1) {
+            try {
+                XposedHelpers.callMethod(kbdView, "u", text.charAt(0));
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        // Next try Simeji's OnKeyboardActionListener.onText(CharSequence)
+        try {
+            Object listener = XposedHelpers.callMethod(kbdView, "getOnKeyboardActionListener");
+            if (listener != null) {
+                XposedHelpers.callMethod(listener, "onText", text);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        // Final fallback
         InputMethodService ims = activeImsRef.get();
-        if (meta == null || meta.flickChars == null || ims == null || ims.getWindow() == null) {
-            hideFlickFlower();
-            return;
-        }
-        View inputFrameView = ims.getWindow().findViewById(android.R.id.inputArea);
-        if (!(inputFrameView instanceof FrameLayout)) {
-            return;
-        }
-        FrameLayout inputFrame = (FrameLayout) inputFrameView;
-
-        FlickFlowerOverlay overlay = inputFrame.findViewWithTag(FLICK_FLOWER_TAG);
-        if (overlay == null) {
-            overlay = new FlickFlowerOverlay(ims);
-            overlay.setTag(FLICK_FLOWER_TAG);
-            inputFrame.addView(overlay, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT));
-        }
-
-        int[] kbdLoc = new int[2];
-        int[] frameLoc = new int[2];
-        kbdView.getLocationInWindow(kbdLoc);
-        inputFrame.getLocationInWindow(frameLoc);
-
-        int kx = (kbdLoc[0] - frameLoc[0]) + kbdView.getPaddingLeft() + XposedHelpers.getIntField(key, "x");
-        int ky = (kbdLoc[1] - frameLoc[1]) + kbdView.getPaddingTop() + XposedHelpers.getIntField(key, "y");
-        int kw = XposedHelpers.getIntField(key, "width");
-        int kh = XposedHelpers.getIntField(key, "height");
-
-        overlay.update(kx, ky, kw, kh, meta.flickChars, dir);
-        overlay.setVisibility(View.VISIBLE);
-        overlay.bringToFront();
-    }
-
-    private void hideFlickFlower() {
-        InputMethodService ims = activeImsRef.get();
-        if (ims == null || ims.getWindow() == null) {
-            return;
-        }
-        View inputFrameView = ims.getWindow().findViewById(android.R.id.inputArea);
-        if (inputFrameView instanceof FrameLayout) {
-            View overlay = inputFrameView.findViewWithTag(FLICK_FLOWER_TAG);
-            if (overlay != null) {
-                overlay.setVisibility(View.GONE);
+        if (ims != null) {
+            InputConnection ic = ims.getCurrentInputConnection();
+            if (ic != null) {
+                ic.commitText(text, 1);
             }
         }
     }
@@ -857,15 +952,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             inputArea.setClipToOutline(false);
         }
 
-        View simejiInputView = null;
-        for (int i = 0; i < inputFrame.getChildCount(); i++) {
-            View child = inputFrame.getChildAt(i);
-            if (!FLICK_FLOWER_TAG.equals(child.getTag())) {
-                simejiInputView = child;
-                break;
-            }
-        }
-
+        View simejiInputView = inputFrame.getChildCount() > 0 ? inputFrame.getChildAt(0) : null;
         if (simejiInputView != null) {
             if (isDualActive && config.cornerRadiusDp > 0) {
                 final int radiusPx = dpToPx(ims, config.cornerRadiusDp);
@@ -1001,139 +1088,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
     private void log(String msg) {
         XposedBridge.log(TAG + msg);
-    }
-
-    /**
-     * Full-frame non-intercepting overlay that draws Simeji's exact 4-petal green flower flick guide
-     * (left/up/right/down pentagon petals pointing inward toward the pressed key).
-     */
-    private final class FlickFlowerOverlay extends View {
-        private final Paint petalPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint activePetalPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-
-        private int kx, ky, kw, kh;
-        private String[] flickChars;
-        private int activeDir;
-
-        FlickFlowerOverlay(Context context) {
-            super(context);
-            petalPaint.setColor(Color.parseColor("#8BC34A"));
-            petalPaint.setStyle(Paint.Style.FILL);
-            activePetalPaint.setColor(Color.parseColor("#7CB342"));
-            activePetalPaint.setStyle(Paint.Style.FILL);
-            textPaint.setColor(Color.WHITE);
-            textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setTextSize(dpToPx(context, 18));
-        }
-
-        void update(int kx, int ky, int kw, int kh, String[] flickChars, int activeDir) {
-            this.kx = kx;
-            this.ky = ky;
-            this.kw = kw;
-            this.kh = kh;
-            this.flickChars = flickChars;
-            this.activeDir = activeDir;
-            invalidate();
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            if (flickChars == null || kw <= 0 || kh <= 0) {
-                return;
-            }
-            float r = dpToPx(getContext(), 7);
-            float tip = Math.min(kw, kh) * 0.18f;
-
-            // dir: 1=left, 2=up, 3=right, 4=down
-            for (int d = 1; d <= 4; d++) {
-                if (d >= flickChars.length || flickChars[d] == null || flickChars[d].isEmpty()) {
-                    continue;
-                }
-                if (activeDir != 0 && activeDir != d) {
-                    continue;
-                }
-                Paint p = (activeDir == d) ? activePetalPaint : petalPaint;
-                drawPetal(canvas, d, flickChars[d], r, tip, p);
-            }
-        }
-
-        private void drawPetal(Canvas canvas, int dir, String label, float r, float tip, Paint paint) {
-            float left, top, right, bottom;
-            float textCx, textCy;
-            path.reset();
-
-            if (dir == 1) { // LEFT petal pointing right into key
-                left = kx - kw;
-                right = kx + tip * 0.5f;
-                top = ky;
-                bottom = ky + kh;
-                float boxR = right - tip;
-                path.moveTo(left + r, top);
-                path.lineTo(boxR, top);
-                path.lineTo(right, (top + bottom) * 0.5f);
-                path.lineTo(boxR, bottom);
-                path.lineTo(left + r, bottom);
-                path.quadTo(left, bottom, left, bottom - r);
-                path.lineTo(left, top + r);
-                path.quadTo(left, top, left + r, top);
-                textCx = (left + boxR) * 0.5f;
-                textCy = (top + bottom) * 0.5f;
-            } else if (dir == 3) { // RIGHT petal pointing left into key
-                left = kx + kw - tip * 0.5f;
-                right = kx + kw * 2;
-                top = ky;
-                bottom = ky + kh;
-                float boxL = left + tip;
-                path.moveTo(right - r, top);
-                path.quadTo(right, top, right, top + r);
-                path.lineTo(right, bottom - r);
-                path.quadTo(right, bottom, right - r, bottom);
-                path.lineTo(boxL, bottom);
-                path.lineTo(left, (top + bottom) * 0.5f);
-                path.lineTo(boxL, top);
-                textCx = (boxL + right) * 0.5f;
-                textCy = (top + bottom) * 0.5f;
-            } else if (dir == 2) { // TOP petal pointing down into key
-                left = kx;
-                right = kx + kw;
-                top = ky - kh;
-                bottom = ky + tip * 0.5f;
-                float boxB = bottom - tip;
-                path.moveTo(left + r, top);
-                path.lineTo(right - r, top);
-                path.quadTo(right, top, right, top + r);
-                path.lineTo(right, boxB);
-                path.lineTo((left + right) * 0.5f, bottom);
-                path.lineTo(left, boxB);
-                path.lineTo(left, top + r);
-                path.quadTo(left, top, left + r, top);
-                textCx = (left + right) * 0.5f;
-                textCy = (top + boxB) * 0.5f;
-            } else { // BOTTOM petal pointing up into key
-                left = kx;
-                right = kx + kw;
-                top = ky + kh - tip * 0.5f;
-                bottom = ky + kh * 2;
-                float boxT = top + tip;
-                path.moveTo((left + right) * 0.5f, top);
-                path.lineTo(right, boxT);
-                path.lineTo(right, bottom - r);
-                path.quadTo(right, bottom, right - r, bottom);
-                path.lineTo(left + r, bottom);
-                path.quadTo(left, bottom, left, bottom - r);
-                path.lineTo(left, boxT);
-                textCx = (left + right) * 0.5f;
-                textCy = (boxT + bottom) * 0.5f;
-            }
-            path.close();
-            canvas.drawPath(path, paint);
-
-            Paint.FontMetrics fm = textPaint.getFontMetrics();
-            float baseline = textCy - (fm.ascent + fm.descent) * 0.5f;
-            canvas.drawText(label, textCx, baseline, textPaint);
-        }
     }
 
     private static final class ScreenMetrics {
