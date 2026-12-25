@@ -131,6 +131,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile Object[][] cachedNumCenterKeys = null;
     private static volatile int cachedKanaTextSize = 0;
     private static volatile int cachedNumTextSize = 0;
+    private static volatile float cachedCompNumTextSize = 0f;
+    private static volatile float cachedCompNumSubTextSize = 0f;
     private static volatile boolean preloadedNumTried = false;
     private static volatile Object cachedKanaReplaceTable = null;
     private static volatile Object cachedTemplateRow = null;
@@ -169,7 +171,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.2.0 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.2.1 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -491,7 +493,65 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.2.0: 100% native Simeji flick & input).");
+        // Hook SimejiKeyboardView.initKeyHelp to lock companion number textSize across JP <-> EN switches
+        if (keyClass != null) {
+            try {
+                XposedHelpers.findAndHookMethod(
+                        kbdViewClass,
+                        "initKeyHelp",
+                        keyClass,
+                        float.class,
+                        String.class,
+                        boolean.class,
+                        boolean.class,
+                        boolean.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                if (!isDualActive) {
+                                    return;
+                                }
+                                Object key = param.args[0];
+                                if (key == null || !COMPANION_KEYS.containsKey(key)) {
+                                    return;
+                                }
+                                Object kbd = activeKeyboardRef.get();
+                                KeyboardMultiListSnapshot snap = kbd != null ? KEYBOARD_SNAPSHOTS.get(kbd) : null;
+                                if (snap == null || snap.isNumberKeyboard) {
+                                    return;
+                                }
+                                try {
+                                    Object help = XposedHelpers.getObjectField(key, "help");
+                                    if (help == null) {
+                                        return;
+                                    }
+                                    if (snap.isJapaneseKanaKeyboard) {
+                                        float ts = XposedHelpers.getFloatField(help, "textSize");
+                                        float sts = XposedHelpers.getFloatField(help, "subTextSize");
+                                        if (ts > 0f) {
+                                            cachedCompNumTextSize = ts;
+                                        }
+                                        if (sts > 0f) {
+                                            cachedCompNumSubTextSize = sts;
+                                        }
+                                    } else {
+                                        // English mode: lock companion number font size to exact Japanese-mode value
+                                        if (cachedCompNumTextSize > 0f) {
+                                            XposedHelpers.setFloatField(help, "textSize", cachedCompNumTextSize);
+                                        }
+                                        if (cachedCompNumSubTextSize > 0f) {
+                                            XposedHelpers.setFloatField(help, "subTextSize", cachedCompNumSubTextSize);
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        });
+            } catch (Throwable ignored) {
+            }
+        }
+
+        log("Hooked SimejiKeyboardView (v4.2.1: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -719,6 +779,14 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
 
             ListSnapshot ls = snap.primaryListSnap;
+            int standardCenterBackIndex = 0;
+            try {
+                Object midCenter = ls.grid4x5[1][2];
+                if (midCenter != null) {
+                    standardCenterBackIndex = XposedHelpers.getIntField(midCenter, "backIndex");
+                }
+            } catch (Throwable ignored) {
+            }
             int idx = 0;
             for (int r = 0; r < 4; r++) {
                 for (int c = 0; c < 3; c++) {
@@ -759,7 +827,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     }
 
                     XposedHelpers.setObjectField(compKey, "codes", new int[]{syntheticCode});
-                    XposedHelpers.setIntField(compKey, "backIndex", -1);
+                    XposedHelpers.setIntField(compKey, "backIndex", standardCenterBackIndex);
                     XposedHelpers.setIntField(compKey, "shiftCode", 0);
                     XposedHelpers.setObjectField(compKey, "shiftLabel", null);
                     XposedHelpers.setObjectField(compKey, "keyboard", keyboard);
