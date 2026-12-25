@@ -23,10 +23,14 @@ import android.widget.TextView;
 import java.lang.ref.WeakReference;
 
 /**
- * Native-styled companion keypad matching Simeji's 5-column x 4-row grid + top bar:
- * - Left column: 記号 (toggle symbols), ←, 123 (swap keyboards), ⇄ (swap)
- * - Center 3x4 grid: 1-9, *, 0, . (or common Japanese/ASCII symbols when 記号 is toggled)
- * - Right column: ⌫ (repeat backspace), →, ␣ (space), ↵ (enter / editor action)
+ * 4-column companion keypad designed to pair seamlessly with Simeji's 4 visible columns
+ * (8 equal columns across the full unfolded screen, with function keys strictly on the two outer edges):
+ *
+ * - Right side (default, onLeftSide = false):
+ *   [ 3x4 Number grid (1-9, *, 0, .) ] | [ Outer Right Function col: ⌫ / → / ␣ / ↵ ]
+ *
+ * - Left side (swapped via 123, onLeftSide = true):
+ *   [ Outer Left Number-Function col: 記号 / ← / 123 / あA ] | [ 3x4 Number/Symbol grid ]
  */
 public class DualNumpadView extends LinearLayout {
 
@@ -41,26 +45,36 @@ public class DualNumpadView extends LinearLayout {
             {"*", "0", "."}
     };
 
-    private static final String[][] SYM_GRID = {
-            {"、", "。", "！"},
-            {"？", "（", "）"},
-            {"「", "」", "ー"},
-            {"・", "～", "…"}
+    private static final String[][] MATH_SYM_GRID = {
+            {"+", "-", "×"},
+            {"÷", "(", ")"},
+            {"=", "%", ":"},
+            {"/", ",", "¥"}
     };
 
-    private static final String[] QUICK_BAR_SYMBOLS = {
-            "、", "。", "！", "？", "「", "」", "ー", "・"
+    private static final String[] QUICK_SYMBOLS_RIGHT = {
+            "、", "。", "！", "？", "「", "」"
+    };
+
+    private static final String[] QUICK_SYMBOLS_LEFT = {
+            "+", "-", "(", ")", ":", "/"
     };
 
     private final WeakReference<InputMethodService> imsRef;
     private final OnSwapListener swapListener;
     private final Handler repeatHandler = new Handler(Looper.getMainLooper());
     private final TextView[][] centerKeys = new TextView[4][3];
-    private TextView symbolToggleKey;
-    private boolean symbolMode = false;
 
-    private final boolean nightMode;
+    private LinearLayout topContainer;
+    private LinearLayout gridContainer;
+    private TextView symbolToggleKey;
+
+    private boolean onLeftSide = false;
+    private boolean symbolMode = false;
+    private int syncedHeightPx = 0;
+
     private final int panelBg;
+    private final int topBarBg;
     private final int keyBg;
     private final int keyPressedBg;
     private final int fnKeyBg;
@@ -73,11 +87,12 @@ public class DualNumpadView extends LinearLayout {
         this.imsRef = new WeakReference<>(ims);
         this.swapListener = swapListener;
 
-        this.nightMode = (context.getResources().getConfiguration().uiMode
+        boolean nightMode = (context.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
 
         if (nightMode) {
             panelBg = Color.parseColor("#212121");
+            topBarBg = Color.parseColor("#242424");
             keyBg = Color.parseColor("#2C2C2C");
             keyPressedBg = Color.parseColor("#424242");
             fnKeyBg = Color.parseColor("#242424");
@@ -86,6 +101,7 @@ public class DualNumpadView extends LinearLayout {
             accentColor = Color.parseColor("#8BC34A");
         } else {
             panelBg = Color.parseColor("#ECEFF1");
+            topBarBg = Color.parseColor("#E5E9EC");
             keyBg = Color.parseColor("#FFFFFF");
             keyPressedBg = Color.parseColor("#CFD8DC");
             fnKeyBg = Color.parseColor("#E0E4E8");
@@ -96,62 +112,115 @@ public class DualNumpadView extends LinearLayout {
 
         setOrientation(VERTICAL);
         setBackgroundColor(panelBg);
-
-        buildTopQuickBar(context);
-        buildDivider(context);
-        buildKeypadGrid(context);
+        rebuildUi(false);
     }
 
-    private void buildTopQuickBar(Context context) {
-        LinearLayout topBar = new LinearLayout(context);
-        topBar.setOrientation(HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(fnKeyBg);
-        int barHeight = dp(context, 44);
-        addView(topBar, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barHeight));
+    public void setSideMode(boolean leftSide) {
+        if (this.onLeftSide != leftSide) {
+            this.onLeftSide = leftSide;
+            this.symbolMode = false;
+            rebuildUi(leftSide);
+            if (syncedHeightPx > 0) {
+                applyProportionalHeights(syncedHeightPx);
+            }
+        }
+    }
 
-        for (String sym : QUICK_BAR_SYMBOLS) {
+    /**
+     * Syncs total height pixel-for-pixel with Simeji's measured input view height,
+     * keeping the 4 key rows aligned horizontally with Simeji's 4 key rows.
+     */
+    public void syncHeight(int simejiHeightPx) {
+        if (simejiHeightPx <= 0 || simejiHeightPx == syncedHeightPx) {
+            return;
+        }
+        syncedHeightPx = simejiHeightPx;
+        ViewGroup.LayoutParams lp = getLayoutParams();
+        if (lp != null && lp.height != simejiHeightPx) {
+            lp.height = simejiHeightPx;
+            setLayoutParams(lp);
+        }
+        applyProportionalHeights(simejiHeightPx);
+    }
+
+    private void applyProportionalHeights(int totalHeightPx) {
+        if (topContainer == null || gridContainer == null) {
+            return;
+        }
+        // In Simeji's 12-key layout, top candidate/toolbar is ~34% and 4-row key grid is ~66%.
+        int topH = Math.round(totalHeightPx * 0.34f);
+        int gridH = Math.max(1, totalHeightPx - topH);
+
+        LayoutParams topLp = (LayoutParams) topContainer.getLayoutParams();
+        if (topLp != null && topLp.height != topH) {
+            topLp.height = topH;
+            topLp.weight = 0f;
+            topContainer.setLayoutParams(topLp);
+        }
+
+        LayoutParams gridLp = (LayoutParams) gridContainer.getLayoutParams();
+        if (gridLp != null && gridLp.height != gridH) {
+            gridLp.height = gridH;
+            gridLp.weight = 0f;
+            gridContainer.setLayoutParams(gridLp);
+        }
+    }
+
+    private void rebuildUi(boolean leftSide) {
+        removeAllViews();
+        symbolToggleKey = null;
+        Context context = getContext();
+
+        // Top bar area (aligned with Simeji's top candidate/toolbar area, buttons at bottom of bar)
+        topContainer = new LinearLayout(context);
+        topContainer.setOrientation(VERTICAL);
+        topContainer.setGravity(Gravity.BOTTOM);
+        topContainer.setBackgroundColor(topBarBg);
+        addView(topContainer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 96)));
+
+        LinearLayout toolbarRow = new LinearLayout(context);
+        toolbarRow.setOrientation(HORIZONTAL);
+        toolbarRow.setGravity(Gravity.CENTER_VERTICAL);
+        topContainer.addView(toolbarRow, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 48)));
+
+        String[] quickSyms = leftSide ? QUICK_SYMBOLS_LEFT : QUICK_SYMBOLS_RIGHT;
+
+        if (leftSide) {
+            toolbarRow.addView(createSwapToolbarBtn(context),
+                    new LayoutParams(dp(context, 48), ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
+        for (String sym : quickSyms) {
             TextView tv = new TextView(context);
             tv.setText(sym);
             tv.setTextColor(textColor);
             tv.setTextSize(15f);
             tv.setGravity(Gravity.CENTER);
-            tv.setBackground(makeKeyBackground(fnKeyBg, keyPressedBg));
+            tv.setBackground(makeKeyBackground(topBarBg, keyPressedBg));
             tv.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                 commitText(sym);
             });
-            topBar.addView(tv, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            toolbarRow.addView(tv, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         }
 
-        TextView swapBtn = new TextView(context);
-        swapBtn.setText("⇄");
-        swapBtn.setTextColor(accentColor);
-        swapBtn.setTextSize(18f);
-        swapBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        swapBtn.setGravity(Gravity.CENTER);
-        swapBtn.setBackground(makeKeyBackground(fnKeyBg, keyPressedBg));
-        swapBtn.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-            if (swapListener != null) {
-                swapListener.onSwapRequested();
-            }
-        });
-        topBar.addView(swapBtn, new LayoutParams(dp(context, 48), ViewGroup.LayoutParams.MATCH_PARENT));
-    }
+        if (!leftSide) {
+            toolbarRow.addView(createSwapToolbarBtn(context),
+                    new LayoutParams(dp(context, 46), ViewGroup.LayoutParams.MATCH_PARENT));
+            toolbarRow.addView(createHideKeyboardBtn(context),
+                    new LayoutParams(dp(context, 46), ViewGroup.LayoutParams.MATCH_PARENT));
+        }
 
-    private void buildDivider(Context context) {
-        View line = new View(context);
-        line.setBackgroundColor(dividerColor);
-        addView(line, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(context, 1))));
-    }
+        View topDivider = new View(context);
+        topDivider.setBackgroundColor(dividerColor);
+        topContainer.addView(topDivider,
+                new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(context, 1))));
 
-    private void buildKeypadGrid(Context context) {
-        LinearLayout grid = new LinearLayout(context);
-        grid.setOrientation(VERTICAL);
-        grid.setBackgroundColor(dividerColor);
-        LayoutParams gridLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        addView(grid, gridLp);
+        // 4x4 Key Grid (3 number columns + 1 outer function column)
+        gridContainer = new LinearLayout(context);
+        gridContainer.setOrientation(VERTICAL);
+        gridContainer.setBackgroundColor(dividerColor);
+        addView(gridContainer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         int gap = Math.max(1, dp(context, 1));
 
@@ -162,38 +231,77 @@ public class DualNumpadView extends LinearLayout {
             if (row > 0) {
                 rowLp.topMargin = gap;
             }
-            grid.addView(rowLayout, rowLp);
+            gridContainer.addView(rowLayout, rowLp);
 
-            // Column 0: Left function key (mirrors Simeji's 記号 / ← / 123 / ⇄)
-            View leftFn = createLeftFunctionKey(context, row);
-            LayoutParams leftLp = new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-            rowLayout.addView(leftFn, leftLp);
+            if (leftSide) {
+                // Outer LEFT function column (Number-keyboard function keys: 記号 / ← / 123 / あA)
+                View fn = createLeftNumberFunctionKey(context, row);
+                rowLayout.addView(fn, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            }
 
-            // Columns 1..3: Center 3x4 Number / Symbol keys
+            // 3x4 Number / Symbol Grid
             for (int col = 0; col < 3; col++) {
                 final int r = row;
                 final int c = col;
                 TextView key = createKeyView(context, NUM_GRID[r][c], keyBg, textColor, 20f, false);
                 key.setOnClickListener(v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    String txt = symbolMode ? SYM_GRID[r][c] : NUM_GRID[r][c];
+                    String txt = symbolMode ? MATH_SYM_GRID[r][c] : NUM_GRID[r][c];
                     commitText(txt);
                 });
                 centerKeys[r][c] = key;
                 LayoutParams kp = new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                kp.leftMargin = gap;
+                if (leftSide || col > 0) {
+                    kp.leftMargin = gap;
+                }
                 rowLayout.addView(key, kp);
             }
 
-            // Column 4: Right function key (mirrors Simeji's ⌫ / → / ␣ / ↵)
-            View rightFn = createRightFunctionKey(context, row);
-            LayoutParams rightLp = new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-            rightLp.leftMargin = gap;
-            rowLayout.addView(rightFn, rightLp);
+            if (!leftSide) {
+                // Outer RIGHT function column (⌫ / → / ␣ / ↵)
+                View fn = createRightFunctionKey(context, row);
+                LayoutParams fnLp = new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                fnLp.leftMargin = gap;
+                rowLayout.addView(fn, fnLp);
+            }
         }
     }
 
-    private View createLeftFunctionKey(Context context, int row) {
+    private TextView createSwapToolbarBtn(Context context) {
+        TextView btn = new TextView(context);
+        btn.setText("⇄");
+        btn.setTextColor(accentColor);
+        btn.setTextSize(18f);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setGravity(Gravity.CENTER);
+        btn.setBackground(makeKeyBackground(topBarBg, keyPressedBg));
+        btn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            if (swapListener != null) {
+                swapListener.onSwapRequested();
+            }
+        });
+        return btn;
+    }
+
+    private TextView createHideKeyboardBtn(Context context) {
+        TextView btn = new TextView(context);
+        btn.setText("⌄");
+        btn.setTextColor(textColor);
+        btn.setTextSize(20f);
+        btn.setGravity(Gravity.CENTER);
+        btn.setBackground(makeKeyBackground(topBarBg, keyPressedBg));
+        btn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            InputMethodService ims = imsRef.get();
+            if (ims != null) {
+                ims.requestHideSelf(0);
+            }
+        });
+        return btn;
+    }
+
+    private View createLeftNumberFunctionKey(Context context, int row) {
         switch (row) {
             case 0: {
                 TextView tv = createKeyView(context, "記号", fnKeyBg, textColor, 15f, false);
@@ -210,7 +318,6 @@ public class DualNumpadView extends LinearLayout {
                 return tv;
             }
             case 2: {
-                // Pressing 123 swaps the left and right keyboards
                 TextView tv = createKeyView(context, "123", fnKeyBg, accentColor, 15f, true);
                 tv.setOnClickListener(v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -222,7 +329,7 @@ public class DualNumpadView extends LinearLayout {
             }
             case 3:
             default: {
-                TextView tv = createKeyView(context, "⇄", fnKeyBg, accentColor, 18f, true);
+                TextView tv = createKeyView(context, "あA", fnKeyBg, accentColor, 15f, true);
                 tv.setOnClickListener(v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     if (swapListener != null) {
@@ -275,7 +382,7 @@ public class DualNumpadView extends LinearLayout {
         for (int r = 0; r < 4; r++) {
             for (int c = 0; c < 3; c++) {
                 if (centerKeys[r][c] != null) {
-                    centerKeys[r][c].setText(symbolMode ? SYM_GRID[r][c] : NUM_GRID[r][c]);
+                    centerKeys[r][c].setText(symbolMode ? MATH_SYM_GRID[r][c] : NUM_GRID[r][c]);
                 }
             }
         }

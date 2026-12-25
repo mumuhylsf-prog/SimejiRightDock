@@ -62,7 +62,7 @@ public class SettingsActivity extends Activity {
         statusBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
         statusBanner.setTextSize(14f);
         if (lsposedActive) {
-            statusBanner.setText("LSPosed 配置同步已就绪（v1.2.0 左右双键盘模式）。\n大屏竖屏自动启用左右双键盘，横屏与外屏自动保持系统默认。");
+            statusBanner.setText("LSPosed 配置同步已就绪（v1.3.0 8列双键盘模式）。\n两侧功能栏置外、中间双九宫格、等高对齐；横屏与外屏保持系统默认。");
             statusBanner.setBackgroundColor(Color.parseColor("#1F2E7D32"));
             statusBanner.setTextColor(Color.parseColor("#4CAF50"));
         } else {
@@ -114,17 +114,17 @@ public class SettingsActivity extends Activity {
 
         TextView fontLabel = new TextView(this);
         fontLabel.setTextSize(15f);
-        fontLabel.setText("大屏按键字体缩放：" + current.fontScalePercent + "%（推荐 78%~85%）");
+        fontLabel.setText("Simeji 按键字体缩放：" + current.fontScalePercent + "%（默认 65%，与右侧数字键盘齐平）");
         root.addView(fontLabel, marginBottom(dp(4)));
 
         SeekBar fontSeek = new SeekBar(this);
-        fontSeek.setMax(55); // 60 .. 115
-        fontSeek.setProgress(Math.max(0, Math.min(55, current.fontScalePercent - 60)));
+        fontSeek.setMax(65); // 45 .. 110
+        fontSeek.setProgress(Math.max(0, Math.min(65, current.fontScalePercent - 45)));
         fontSeek.setOnSeekBarChangeListener(new SimpleSeekListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                int pct = 60 + progress;
-                fontLabel.setText("大屏按键字体缩放：" + pct + "%（推荐 78%~85%）");
+                int pct = 45 + progress;
+                fontLabel.setText("Simeji 按键字体缩放：" + pct + "%（默认 65%，与右侧数字键盘齐平）");
                 if (fromUser) {
                     prefs.edit().putInt(PrefsConfig.KEY_FONT_SCALE_PERCENT, pct).apply();
                 }

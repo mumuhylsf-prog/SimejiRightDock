@@ -26,7 +26,7 @@ public final class PrefsConfig {
     public static final boolean DEFAULT_SPOOF_DISPLAY_WIDTH = true;
     public static final boolean DEFAULT_BLEND_NAV_BAR = true;
     public static final int DEFAULT_CORNER_RADIUS_DP = 16;
-    public static final int DEFAULT_FONT_SCALE_PERCENT = 82;
+    public static final int DEFAULT_FONT_SCALE_PERCENT = 65;
     public static final boolean DEFAULT_DEBUG_LOG = false;
 
     public final boolean enabled;
@@ -56,7 +56,7 @@ public final class PrefsConfig {
         this.spoofDisplayWidth = spoofDisplayWidth;
         this.blendNavBar = blendNavBar;
         this.cornerRadiusDp = clamp(cornerRadiusDp, 0, 28);
-        this.fontScalePercent = clamp(fontScalePercent, 60, 115);
+        this.fontScalePercent = clamp(fontScalePercent, 45, 110);
         this.debugLog = debugLog;
     }
 

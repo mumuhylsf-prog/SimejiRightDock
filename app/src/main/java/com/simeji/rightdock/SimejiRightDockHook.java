@@ -54,6 +54,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile boolean simejiOnRight = false;
     private static volatile boolean swapStateInitialized = false;
     private static volatile int cachedHalfWidthPx = 0;
+    private static volatile int cachedSimejiRenderWidthPx = 0;
+    private static volatile int cachedColWidthPx = 0;
     private static volatile int cachedRealWidthPx = 0;
     private static volatile float cachedDensity = 1f;
 
@@ -215,7 +217,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                         if (orig == null) {
                             return;
                         }
-                        int targetW = cachedHalfWidthPx;
+                        int targetW = cachedSimejiRenderWidthPx;
                         float fontScale = config.getFontScale();
                         boolean needWidth = targetW > 0 && orig.widthPixels > targetW;
                         boolean needFont = Math.abs(fontScale - 1.0f) > 0.01f;
@@ -247,7 +249,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         int targetWidthDp = cachedDensity > 0f
-                                ? Math.max(320, Math.round(cachedHalfWidthPx / cachedDensity))
+                                ? Math.max(320, Math.round(cachedSimejiRenderWidthPx / cachedDensity))
                                 : 400;
                         float fontScale = config.getFontScale();
                         boolean needWidthDp = orig.screenWidthDp > targetWidthDp
@@ -278,7 +280,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         DisplayMetrics dm = (DisplayMetrics) param.args[0];
-                        int targetW = cachedHalfWidthPx;
+                        int targetW = cachedSimejiRenderWidthPx;
                         if (dm != null && targetW > 0 && dm.widthPixels > targetW) {
                             dm.widthPixels = targetW;
                         }
@@ -296,7 +298,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         DisplayMetrics dm = (DisplayMetrics) param.args[0];
-                        int targetW = cachedHalfWidthPx;
+                        int targetW = cachedSimejiRenderWidthPx;
                         if (dm != null && targetW > 0 && dm.widthPixels > targetW) {
                             dm.widthPixels = targetW;
                         }
@@ -314,7 +316,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         Point p = (Point) param.args[0];
-                        int targetW = cachedHalfWidthPx;
+                        int targetW = cachedSimejiRenderWidthPx;
                         if (p != null && targetW > 0 && p.x > targetW) {
                             p.x = targetW;
                         }
@@ -340,8 +342,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                         int gravity = (Integer) param.args[1];
                         int x = (Integer) param.args[2];
                         int hGrav = gravity & Gravity.HORIZONTAL_GRAVITY_MASK;
-                        if (hGrav != Gravity.RIGHT && hGrav != Gravity.END && x < cachedHalfWidthPx) {
-                            param.args[2] = x + cachedHalfWidthPx;
+                        int shiftX = cachedHalfWidthPx - cachedColWidthPx;
+                        if (hGrav != Gravity.RIGHT && hGrav != Gravity.END && x < shiftX) {
+                            param.args[2] = x + shiftX;
                         }
                     }
                 });
@@ -362,8 +365,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         int x = (Integer) param.args[0];
-                        if (x >= 0 && x < cachedHalfWidthPx) {
-                            param.args[0] = x + cachedHalfWidthPx;
+                        int shiftX = cachedHalfWidthPx - cachedColWidthPx;
+                        if (x >= 0 && x < shiftX) {
+                            param.args[0] = x + shiftX;
                         }
                     }
                 });
@@ -383,7 +387,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         float size = (Float) param.args[0];
-                        float thresholdPx = 18f * Math.max(1f, cachedDensity);
+                        float thresholdPx = 14f * Math.max(1f, cachedDensity);
                         if (size >= thresholdPx) {
                             param.args[0] = size * scale;
                         }
@@ -436,7 +440,11 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
         boolean active = !isLandscape && metrics.smallestWidthDp >= config.thresholdDp;
         isDualActive = active;
+        cachedColWidthPx = active ? Math.round(metrics.maxWidthPx / 8f) : 0;
         cachedHalfWidthPx = active ? (metrics.maxWidthPx / 2) : 0;
+        // Simeji renders 5 equal columns (5/8 of full screen); we clip 1 redundant inner function column
+        // so 4 columns of Simeji + 4 columns of DualNumpadView = 8 seamless columns across the screen.
+        cachedSimejiRenderWidthPx = active ? (cachedColWidthPx * 5) : 0;
 
         logDebug("State: active=" + active
                 + ", landscape=" + isLandscape
@@ -673,10 +681,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     toggleSwap(service);
                 }
             });
+            this.simejiWrapper.setClipChildren(true);
+            this.simejiWrapper.setClipToPadding(true);
             this.simejiWrapper.addView(simejiView, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    cachedSimejiRenderWidthPx > 0 ? cachedSimejiRenderWidthPx : ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM));
+                    Gravity.BOTTOM | Gravity.LEFT));
 
             this.centerDivider = new View(ims);
             this.centerDivider.setBackgroundColor(
@@ -689,6 +699,20 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 }
             });
 
+            // Sync DualNumpadView & centerDivider height pixel-for-pixel to Simeji's measured height
+            // (never MATCH_PARENT, which would stretch to full screen height!).
+            simejiView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                int h = b - t;
+                if (h > 0) {
+                    numpadView.syncHeight(h);
+                    ViewGroup.LayoutParams divLp = centerDivider.getLayoutParams();
+                    if (divLp != null && divLp.height != h) {
+                        divLp.height = h;
+                        centerDivider.setLayoutParams(divLp);
+                    }
+                }
+            });
+
             this.currentSimejiOnRight = simejiOnRight;
             addChildrenInOrder(currentSimejiOnRight);
         }
@@ -696,18 +720,27 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         private void addChildrenInOrder(boolean onRight) {
             removeAllViews();
             int divW = Math.max(1, dpToPx(getContext(), 1));
-            LayoutParams halfLp1 = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            LayoutParams divLp = new LayoutParams(divW, ViewGroup.LayoutParams.MATCH_PARENT);
-            LayoutParams halfLp2 = new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            int h = simejiView.getHeight();
+            int numpadH = h > 0 ? h : dpToPx(getContext(), 280);
+
+            LayoutParams simejiLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            LayoutParams divLp = new LayoutParams(divW, numpadH);
+            LayoutParams numpadLp = new LayoutParams(0, numpadH, 1f);
+
+            numpadView.setSideMode(onRight);
 
             if (onRight) {
-                addView(numpadView, halfLp2);
+                addView(numpadView, numpadLp);
                 addView(centerDivider, divLp);
-                addView(simejiWrapper, halfLp1);
+                addView(simejiWrapper, simejiLp);
             } else {
-                addView(simejiWrapper, halfLp1);
+                addView(simejiWrapper, simejiLp);
                 addView(centerDivider, divLp);
-                addView(numpadView, halfLp2);
+                addView(numpadView, numpadLp);
+            }
+
+            if (h > 0) {
+                numpadView.syncHeight(h);
             }
         }
 
@@ -715,6 +748,22 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             if (onRight != currentSimejiOnRight) {
                 currentSimejiOnRight = onRight;
                 addChildrenInOrder(onRight);
+            }
+
+            // Keep Simeji rendered at 5 columns wide and clip the inner redundant function column:
+            // - Left side: translationX = 0 (clips Simeji's rightmost 5th column)
+            // - Right side: translationX = -colWidth (clips Simeji's leftmost 1st column)
+            int renderW = cachedSimejiRenderWidthPx > 0 ? cachedSimejiRenderWidthPx : (halfWidthPx * 5 / 4);
+            ViewGroup.LayoutParams svLp = simejiView.getLayoutParams();
+            if (svLp != null && svLp.width != renderW) {
+                svLp.width = renderW;
+                simejiView.setLayoutParams(svLp);
+            }
+            simejiView.setTranslationX(onRight ? -cachedColWidthPx : 0f);
+
+            int h = simejiView.getHeight();
+            if (h > 0) {
+                numpadView.syncHeight(h);
             }
 
             if (cornerRadiusDp > 0) {
@@ -735,6 +784,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
 
         View extractSimejiView() {
+            simejiView.setTranslationX(0f);
             simejiWrapper.removeView(simejiView);
             return simejiView;
         }
@@ -759,7 +809,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
         @Override
         public boolean dispatchTouchEvent(MotionEvent ev) {
-            if (!config.swapOnSimeji123 || getWidth() <= 0 || getHeight() <= 0) {
+            // Only intercept Simeji's "123" key when Simeji is on the left (where Col 1 is visible)
+            if (!config.swapOnSimeji123 || simejiOnRight || getWidth() <= 0 || getHeight() <= 0) {
                 return super.dispatchTouchEvent(ev);
             }
 
@@ -769,8 +820,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
             if (action == MotionEvent.ACTION_DOWN) {
                 float fromBottom = getHeight() - y;
-                boolean inLeftCol = x >= 0 && x <= getWidth() * 0.20f;
-                // Row 3 ("123") sits at ~17%..35% height from the bottom of Simeji's input view
+                // In 4-visible-column SimejiWrapper, Col 1 ("123") is 0..25% width
+                boolean inLeftCol = x >= 0 && x <= getWidth() * 0.25f;
                 boolean inRow123 = fromBottom >= getHeight() * 0.16f && fromBottom <= getHeight() * 0.35f;
                 tracking123 = inLeftCol && inRow123;
                 downX = x;
