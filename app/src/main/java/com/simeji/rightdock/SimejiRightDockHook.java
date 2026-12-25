@@ -167,7 +167,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.0.8 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.0.9 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -267,6 +267,28 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
         XposedHelpers.findAndHookMethod(
                 InputMethodService.class,
+                "onUpdateSelection",
+                int.class,
+                int.class,
+                int.class,
+                int.class,
+                int.class,
+                int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!isDualActive || !isActiveKeyboardNumber()) {
+                            return;
+                        }
+                        View kbdView = activeKbdViewRef.get();
+                        if (kbdView != null) {
+                            kbdView.post(() -> syncCompanionKaomojiKeyVisual(kbdView, hasActiveComposingText()));
+                        }
+                    }
+                });
+
+        XposedHelpers.findAndHookMethod(
+                InputMethodService.class,
                 "setInputView",
                 View.class,
                 new XC_MethodHook() {
@@ -334,6 +356,18 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                         MotionEvent ev = (MotionEvent) param.args[0];
                         if (handleCompanionKeyTouch(kbdView, ev, cl)) {
                             param.setResult(Boolean.TRUE);
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!isDualActive || !isActiveKeyboardNumber()) {
+                            return;
+                        }
+                        MotionEvent ev = (MotionEvent) param.args[0];
+                        if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_UP) {
+                            View kbdView = (View) param.thisObject;
+                            kbdView.post(() -> syncCompanionKaomojiKeyVisual(kbdView, hasActiveComposingText()));
                         }
                     }
                 });
@@ -455,7 +489,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.0.8: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.0.9: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
