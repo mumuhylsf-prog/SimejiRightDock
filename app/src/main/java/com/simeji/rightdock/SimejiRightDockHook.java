@@ -167,7 +167,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.1.3 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.1.4 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -499,13 +499,10 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                         "C",
                         new XC_MethodHook() {
                             @Override
-                            protected void beforeHookedMethod(MethodHookParam param) {
+                            protected void afterHookedMethod(MethodHookParam param) {
                                 if (isDualActive && isActiveKeyboardNumber() && !hasActiveComposingText()) {
                                     Object host = param.thisObject;
                                     try {
-                                        if (host instanceof View) {
-                                            ((View) host).setVisibility(View.VISIBLE);
-                                        }
                                         Object baseLauncher = XposedHelpers.getObjectField(host, "k");
                                         if (baseLauncher instanceof View) {
                                             ((View) baseLauncher).setVisibility(View.VISIBLE);
@@ -514,17 +511,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                                         if (symbolLauncher instanceof View) {
                                             ((View) symbolLauncher).setVisibility(View.GONE);
                                         }
-                                        Object clipLauncher = XposedHelpers.getObjectField(host, "m");
-                                        if (clipLauncher instanceof View) {
-                                            ((View) clipLauncher).setVisibility(View.GONE);
-                                        }
-                                        Object soraLauncher = XposedHelpers.getObjectField(host, "n");
-                                        if (soraLauncher instanceof View) {
-                                            ((View) soraLauncher).setVisibility(View.GONE);
-                                        }
                                     } catch (Throwable ignored) {
                                     }
-                                    param.setResult(null);
                                 }
                             }
                         });
@@ -532,7 +520,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.1.3: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.1.4: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
