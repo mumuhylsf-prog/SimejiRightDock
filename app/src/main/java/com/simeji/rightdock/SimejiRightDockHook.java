@@ -134,6 +134,13 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile Object cachedTemplateRow = null;
     private static volatile int cachedTemplateE2 = 0;
     private static volatile int cachedTemplateF2 = 0;
+    private static volatile int cachedKaomojiKeyCode = -214;
+    private static volatile Drawable cachedNativeDakutenIcon = null;
+    private static volatile CharSequence cachedNativeDakutenLabel = null;
+    private static volatile WeakReference<Object> activeCompanionKaomojiKeyRef = new WeakReference<>(null);
+    private static volatile Drawable companionKaomojiDefaultIcon = null;
+    private static volatile CharSequence companionKaomojiDefaultLabel = null;
+    private static final ThreadLocal<Boolean> FORCE_HIRAGANA_MODE = new ThreadLocal<>();
 
     private static volatile Object pressedCompanionKey = null;
     private static volatile Object activeNativePetals = null; // a$a[]
@@ -160,7 +167,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.0.7 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.0.8 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -400,7 +407,55 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.0.7: 100% native Simeji flick & input).");
+        // Hook DefaultSoftKeyboard.isHiraganaMode() so companion ^_^ can invoke Simeji's exact native
+        // Kaomoji handler even while the active main keyboard is 123.
+        Class<?> defaultSoftKbdCls = XposedHelpers.findClassIfExists(
+                "jp.co.omronsoft.openwnn.DefaultSoftKeyboard", cl);
+        if (defaultSoftKbdCls != null) {
+            try {
+                XposedHelpers.findAndHookMethod(
+                        defaultSoftKbdCls,
+                        "isHiraganaMode",
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (Boolean.TRUE.equals(FORCE_HIRAGANA_MODE.get())) {
+                                    param.setResult(Boolean.TRUE);
+                                }
+                            }
+                        });
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // Hook d.setKeyInputStatus(boolean) to sync companion ^_^ <-> ゛゜小 icon/label in real time
+        Class<?> kbdDForStatus = XposedHelpers.findClassIfExists("com.adamrocker.android.input.simeji.kbd.d", cl);
+        if (kbdDForStatus != null) {
+            try {
+                XposedHelpers.findAndHookMethod(
+                        kbdDForStatus,
+                        "setKeyInputStatus",
+                        boolean.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                if (!isDualActive) {
+                                    return;
+                                }
+                                View kbdView = (View) param.thisObject;
+                                boolean isInputting = Boolean.TRUE.equals(param.args[0]);
+                                if (!isActiveKeyboardNumber() && isInputting) {
+                                    captureNativeDakutenVisual(kbdView);
+                                } else if (isActiveKeyboardNumber()) {
+                                    syncCompanionKaomojiKeyVisual(kbdView, isInputting);
+                                }
+                            }
+                        });
+            } catch (Throwable ignored) {
+            }
+        }
+
+        log("Hooked SimejiKeyboardView (v4.0.8: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -502,6 +557,16 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 // never accidentally displays English 9-key as its companion.
                 if (snap.isJapaneseKanaKeyboard) {
                     cachedKanaCenterKeys = snap.primaryListSnap.center3x4Keys;
+                    try {
+                        Object kaomojiKey = cachedKanaCenterKeys[3][0];
+                        if (kaomojiKey != null) {
+                            int[] kcodes = (int[]) XposedHelpers.getObjectField(kaomojiKey, "codes");
+                            if (kcodes != null && kcodes.length > 0) {
+                                cachedKaomojiKeyCode = kcodes[0];
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     cacheKanaReplaceTableFromActiveView();
                 }
                 ensurePreloadedNumberKeys(context, cl);
@@ -654,8 +719,14 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     String[] flickChars = snap.isNumberKeyboard
                             ? KANA_FLICK[r][c]
                             : NUM_FLICK[r][c];
+                    boolean isKaomojiSlot = snap.isNumberKeyboard && r == 3 && c == 0;
                     COMPANION_KEYS.put(compKey, new CompanionKeyMeta(
-                            commitText, flickChars, snap.isNumberKeyboard && r == 3 && c == 0));
+                            commitText, flickChars, isKaomojiSlot));
+                    if (isKaomojiSlot) {
+                        activeCompanionKaomojiKeyRef = new WeakReference<>(compKey);
+                        companionKaomojiDefaultIcon = (Drawable) XposedHelpers.getObjectField(compKey, "icon");
+                        companionKaomojiDefaultLabel = (CharSequence) XposedHelpers.getObjectField(compKey, "label");
+                    }
 
                     Array.set(expandedArr, 20 + idx, compKey);
                     idx++;
@@ -663,6 +734,11 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
 
             XposedHelpers.setObjectField(kbdView, "mKeys", expandedArr);
+            if (snap.isNumberKeyboard) {
+                syncCompanionKaomojiKeyVisual(kbdView, hasActiveComposingText());
+            } else {
+                activeCompanionKaomojiKeyRef.clear();
+            }
         } catch (Throwable t) {
             log("Error expanding View.mKeys to 32: " + t);
         }
@@ -1102,6 +1178,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 }
                 XposedHelpers.callMethod(kbdView, "u", ch);
                 triggerImmediateCandidateUpdate(cl);
+                if (isActiveKeyboardNumber()) {
+                    syncCompanionKaomojiKeyVisual(kbdView, hasActiveComposingText());
+                }
                 return;
             } catch (Throwable ignored) {
             }
@@ -1212,6 +1291,80 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
     }
 
+    private boolean hasActiveComposingText() {
+        InputMethodService ims = activeImsRef.get();
+        if (ims == null) {
+            return false;
+        }
+        try {
+            Object composingText = XposedHelpers.getObjectField(ims, "mComposingText");
+            if (composingText != null) {
+                int s0 = (Integer) XposedHelpers.callMethod(composingText, "size", 0);
+                int s1 = (Integer) XposedHelpers.callMethod(composingText, "size", 1);
+                return s0 > 0 || s1 > 0;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private void captureNativeDakutenVisual(View kbdView) {
+        try {
+            Object kbd = activeKeyboardRef.get();
+            if (kbd == null) {
+                return;
+            }
+            KeyboardMultiListSnapshot snap = KEYBOARD_SNAPSHOTS.get(kbd);
+            if (snap == null || !snap.isJapaneseKanaKeyboard) {
+                return;
+            }
+            Object nativeKey = snap.primaryListSnap.center3x4Keys[3][0];
+            if (nativeKey == null) {
+                return;
+            }
+            Drawable icon = (Drawable) XposedHelpers.getObjectField(nativeKey, "icon");
+            CharSequence label = (CharSequence) XposedHelpers.getObjectField(nativeKey, "label");
+            if (icon != null || (label != null && label.length() > 0)) {
+                cachedNativeDakutenIcon = icon;
+                cachedNativeDakutenLabel = label;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void syncCompanionKaomojiKeyVisual(View kbdView, boolean isComposing) {
+        Object compKey = activeCompanionKaomojiKeyRef.get();
+        if (compKey == null || kbdView == null) {
+            return;
+        }
+        try {
+            if (isComposing) {
+                Drawable dakutenIcon = cachedNativeDakutenIcon;
+                CharSequence dakutenLabel = cachedNativeDakutenLabel;
+                if (dakutenIcon == null && (dakutenLabel == null || dakutenLabel.length() == 0)) {
+                    Context ctx = kbdView.getContext();
+                    int resId = ctx.getResources().getIdentifier(
+                            "key_12key_dakuten_new", "drawable", ctx.getPackageName());
+                    if (resId != 0) {
+                        dakutenIcon = ctx.getResources().getDrawable(resId, ctx.getTheme());
+                        cachedNativeDakutenIcon = dakutenIcon;
+                    } else {
+                        dakutenLabel = "゛゜小";
+                    }
+                }
+                XposedHelpers.setObjectField(compKey, "icon", dakutenIcon);
+                XposedHelpers.setObjectField(compKey, "label", dakutenIcon != null ? null : dakutenLabel);
+            } else {
+                XposedHelpers.setObjectField(compKey, "icon", companionKaomojiDefaultIcon);
+                XposedHelpers.setObjectField(compKey, "label", companionKaomojiDefaultLabel);
+            }
+            resetKeyHelp(compKey, kbdView.getClass().getClassLoader(), false);
+            XposedHelpers.callMethod(kbdView, "invalidateKey", compKey);
+        } catch (Throwable ignored) {
+            kbdView.invalidate();
+        }
+    }
+
     private boolean dispatchNativeDakutenOrKaomoji(View kbdView, ClassLoader cl) {
         try {
             InputMethodService ims = activeImsRef.get();
@@ -1245,19 +1398,25 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 Object replaceEvent = XposedHelpers.newInstance(eventCls, replaceCode, table);
                 Object handled = XposedHelpers.callMethod(ims, "onEvent", replaceEvent);
                 triggerImmediateCandidateUpdate(cl);
-                log("dakuten REPLACE_CHAR on " + ims.getClass().getSimpleName()
-                        + " size0=" + size0 + " size1=" + size1 + " handled=" + handled);
+                syncCompanionKaomojiKeyVisual(kbdView, hasActiveComposingText());
+                log("dakuten REPLACE_CHAR size0=" + size0 + " size1=" + size1 + " handled=" + handled);
                 return true;
             }
 
-            // Not composing -> open Simeji's native Symbol/Kaomoji panel instead of typing '0'
-            int changeModeCode = XposedHelpers.getStaticIntField(eventCls, "CHANGE_MODE");
-            int symbolMode = XposedHelpers.getStaticIntField(ims.getClass(), "ENGINE_MODE_SYMBOL");
-            Object modeEvent = XposedHelpers.newInstance(eventCls, changeModeCode, symbolMode);
-            Object handled = XposedHelpers.callMethod(ims, "onEvent", modeEvent);
-            log("kaomoji CHANGE_MODE_SYMBOL on " + ims.getClass().getSimpleName()
-                    + " size0=" + size0 + " size1=" + size1 + " handled=" + handled);
-            return true;
+            // Not composing -> invoke Simeji's exact native Kaomoji key handler with Hiragana mode forced
+            Object listener = XposedHelpers.callMethod(kbdView, "getOnKeyboardActionListener");
+            if (listener != null) {
+                int code = cachedKaomojiKeyCode;
+                FORCE_HIRAGANA_MODE.set(Boolean.TRUE);
+                try {
+                    XposedHelpers.callMethod(listener, "onKey", code, new int[]{code});
+                } finally {
+                    FORCE_HIRAGANA_MODE.set(Boolean.FALSE);
+                }
+                log("kaomoji native onKey code=" + code);
+                return true;
+            }
+            return false;
         } catch (Throwable t) {
             log("dispatchNativeDakutenOrKaomoji error: " + t);
             return false;
