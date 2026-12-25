@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,8 +29,20 @@ jobs:
       - name: Build Debug APK (signed with debug keystore, directly installable)
         run: gradle assembleDebug
 
+      - name: Copy APK with clean name
+        run: cp app/build/outputs/apk/debug/app-debug.apk SimejiRightDock-debug.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: SimejiRightDock-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: SimejiRightDock-debug.apk
+
+      - name: Publish Release with direct APK download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build
+          files: SimejiRightDock-debug.apk
+          prerelease: true
+          make_latest: true
