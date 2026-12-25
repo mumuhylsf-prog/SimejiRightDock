@@ -13,6 +13,8 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.HapticFeedbackConstants;
@@ -131,9 +133,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
     private static volatile Object pressedCompanionKey = null;
     private static volatile Object activeNativePetals = null; // a$a[]
+    private static volatile boolean nativeFlowerShown = false;
     private static volatile float companionDownX = 0f;
     private static volatile float companionDownY = 0f;
     private static volatile int lastCompanionFlickDir = -1;
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static volatile Runnable pendingFlowerRunnable = null;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -417,7 +422,11 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             if (snap.isNumberKeyboard) {
                 cachedNumCenterKeys = snap.primaryListSnap.center3x4Keys;
             } else {
-                cachedKanaCenterKeys = snap.primaryListSnap.center3x4Keys;
+                // Only cache Japanese Hiragana 12-key (Row 0 Col 1 == "あ") so 123 mode
+                // never accidentally displays English 9-key as its companion.
+                if (snap.isJapaneseKanaKeyboard) {
+                    cachedKanaCenterKeys = snap.primaryListSnap.center3x4Keys;
+                }
                 ensurePreloadedNumberKeys(context, cl);
             }
 
@@ -641,7 +650,10 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         if (action == MotionEvent.ACTION_DOWN) {
             Object hit = findCompanionKeyAt(kbdView, x, y);
             if (hit != null) {
+                cancelPendingFlower();
+                dismissNativeSimejiFlower(kbdView);
                 pressedCompanionKey = hit;
+                nativeFlowerShown = false;
                 companionDownX = ev.getX();
                 companionDownY = ev.getY();
                 lastCompanionFlickDir = 0;
@@ -659,8 +671,16 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     kbdView.invalidate();
                 }
 
-                // Invoke Simeji's own native flower guide (a.V + a.c1)
-                showNativeSimejiFlower(kbdView, hit, cl);
+                // Match native Simeji: quick tap shows NO flower; show native flower only after
+                // holding >= 170ms or dragging >= 14dp.
+                final Object targetKey = hit;
+                Runnable showTask = () -> {
+                    if (pressedCompanionKey == targetKey && !nativeFlowerShown) {
+                        showNativeSimejiFlower(kbdView, targetKey, cl);
+                    }
+                };
+                pendingFlowerRunnable = showTask;
+                MAIN_HANDLER.postDelayed(showTask, 170);
                 return true;
             }
             return false;
@@ -675,7 +695,11 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             float dx = ev.getX() - companionDownX;
             float dy = ev.getY() - companionDownY;
             int dir = computeFlickDirection(dx, dy);
-            if (dir != lastCompanionFlickDir) {
+            if (dir != 0 && !nativeFlowerShown) {
+                cancelPendingFlower();
+                showNativeSimejiFlower(kbdView, activeKey, cl);
+            }
+            if (nativeFlowerShown && dir != lastCompanionFlickDir) {
                 lastCompanionFlickDir = dir;
                 updateNativeSimejiFlowerDirection(kbdView, dir);
             }
@@ -683,9 +707,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            cancelPendingFlower();
             pressedCompanionKey = null;
             lastCompanionFlickDir = -1;
-            dismissNativeSimejiFlower(kbdView);
+            if (nativeFlowerShown) {
+                dismissNativeSimejiFlower(kbdView);
+            }
 
             boolean doCommit = action == MotionEvent.ACTION_UP;
             try {
@@ -710,12 +737,14 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         return true;
     }
 
-    /**
-     * Invokes Simeji's own native flick flower popup (com.adamrocker.android.input.simeji.kbd.a):
-     *   1. Builds native a$a[5] array cloning skin Drawables from kbdView.g2
-     *   2. Calls a.V(key) to anchor the flower to the pressed companion key
-     *   3. Calls a.c1(petals, true) to display Simeji's own native green flower
-     */
+    private void cancelPendingFlower() {
+        Runnable r = pendingFlowerRunnable;
+        pendingFlowerRunnable = null;
+        if (r != null) {
+            MAIN_HANDLER.removeCallbacks(r);
+        }
+    }
+
     private void showNativeSimejiFlower(View kbdView, Object key, ClassLoader cl) {
         activeNativePetals = null;
         CompanionKeyMeta meta = COMPANION_KEYS.get(key);
@@ -728,11 +757,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 return;
             }
             activeNativePetals = petalsArr;
-            // Anchor native DrawingPreviewPlacerView to this key
+            nativeFlowerShown = true;
+            // Anchor native DrawingPreviewPlacerView to this exact companion key
             XposedHelpers.callMethod(kbdView, "V", key);
-            // Display Simeji's own native 4-petal flower guide
             XposedHelpers.callMethod(kbdView, "c1", petalsArr, true);
         } catch (Throwable t) {
+            nativeFlowerShown = false;
             log("Native flower show failed: " + t);
         }
     }
@@ -756,10 +786,30 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * Dismisses Simeji's native flower popup with its own native dismiss animation (W0 / V0 / P / removePreview).
+     */
     private void dismissNativeSimejiFlower(View kbdView) {
         activeNativePetals = null;
+        nativeFlowerShown = false;
+        try {
+            XposedHelpers.callMethod(kbdView, "W0", true);
+        } catch (Throwable ignored) {
+        }
+        try {
+            XposedHelpers.callMethod(kbdView, "X0", true);
+        } catch (Throwable ignored) {
+        }
+        try {
+            XposedHelpers.callMethod(kbdView, "V0");
+        } catch (Throwable ignored) {
+        }
         try {
             XposedHelpers.callMethod(kbdView, "f1");
+        } catch (Throwable ignored) {
+        }
+        try {
+            XposedHelpers.callMethod(kbdView, "removePreview");
         } catch (Throwable ignored) {
         }
     }
@@ -1162,16 +1212,19 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         final ListSnapshot primaryListSnap;
         final int totalWidth;
         final boolean isNumberKeyboard;
+        final boolean isJapaneseKanaKeyboard;
 
         private KeyboardMultiListSnapshot(
                 Map<String, ListSnapshot> listSnapshots,
                 ListSnapshot primaryListSnap,
                 int totalWidth,
-                boolean isNumberKeyboard) {
+                boolean isNumberKeyboard,
+                boolean isJapaneseKanaKeyboard) {
             this.listSnapshots = listSnapshots;
             this.primaryListSnap = primaryListSnap;
             this.totalWidth = totalWidth;
             this.isNumberKeyboard = isNumberKeyboard;
+            this.isJapaneseKanaKeyboard = isJapaneseKanaKeyboard;
         }
 
         static KeyboardMultiListSnapshot capture(Object keyboard) {
@@ -1195,7 +1248,15 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
             int totalW = XposedHelpers.getIntField(keyboard, "mTotalWidth");
             boolean isNum = detectNumberKeyboard(primary.grid4x5);
-            return new KeyboardMultiListSnapshot(map, primary, totalW, isNum);
+            boolean isJaKana = detectJapaneseKanaKeyboard(primary.grid4x5);
+            return new KeyboardMultiListSnapshot(map, primary, totalW, isNum, isJaKana);
+        }
+
+        private static boolean detectJapaneseKanaKeyboard(Object[][] grid) {
+            CharSequence l1 = (CharSequence) XposedHelpers.getObjectField(grid[0][1], "label");
+            CharSequence l2 = (CharSequence) XposedHelpers.getObjectField(grid[0][2], "label");
+            return l1 != null && "あ".equals(l1.toString().trim())
+                    && l2 != null && "か".equals(l2.toString().trim());
         }
 
         private static boolean detectNumberKeyboard(Object[][] grid) {
