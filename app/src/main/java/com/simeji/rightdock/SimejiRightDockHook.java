@@ -141,6 +141,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile Drawable companionKaomojiDefaultIcon = null;
     private static volatile CharSequence companionKaomojiDefaultLabel = null;
     private static final ThreadLocal<Boolean> FORCE_HIRAGANA_MODE = new ThreadLocal<>();
+    private static volatile WeakReference<Object> activeToolbarHostRef = new WeakReference<>(null);
 
     private static volatile Object pressedCompanionKey = null;
     private static volatile Object activeNativePetals = null; // a$a[]
@@ -167,7 +168,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.1.4 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.1.5 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -339,6 +340,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         expandViewKeysTo32(kbdView, keyboard, cl);
+                        if (isActiveKeyboardNumber() && !hasActiveComposingText()) {
+                            kbdView.post(() -> enforceOriginalToolbarOnHost(activeToolbarHostRef.get()));
+                        }
                     }
                 });
 
@@ -500,19 +504,10 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                         new XC_MethodHook() {
                             @Override
                             protected void afterHookedMethod(MethodHookParam param) {
+                                Object host = param.thisObject;
+                                activeToolbarHostRef = new WeakReference<>(host);
                                 if (isDualActive && isActiveKeyboardNumber() && !hasActiveComposingText()) {
-                                    Object host = param.thisObject;
-                                    try {
-                                        Object baseLauncher = XposedHelpers.getObjectField(host, "k");
-                                        if (baseLauncher instanceof View) {
-                                            ((View) baseLauncher).setVisibility(View.VISIBLE);
-                                        }
-                                        Object symbolLauncher = XposedHelpers.getObjectField(host, "l");
-                                        if (symbolLauncher instanceof View) {
-                                            ((View) symbolLauncher).setVisibility(View.GONE);
-                                        }
-                                    } catch (Throwable ignored) {
-                                    }
+                                    enforceOriginalToolbarOnHost(host);
                                 }
                             }
                         });
@@ -520,7 +515,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.1.4: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.1.5: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -1524,6 +1519,23 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
         return m;
+    }
+
+    private void enforceOriginalToolbarOnHost(Object host) {
+        if (host == null || !isDualActive || !isActiveKeyboardNumber() || hasActiveComposingText()) {
+            return;
+        }
+        try {
+            Object baseLauncher = XposedHelpers.getObjectField(host, "k");
+            if (baseLauncher != null) {
+                XposedHelpers.callMethod(baseLauncher, "setVisibility", View.VISIBLE);
+            }
+            Object symbolLauncher = XposedHelpers.getObjectField(host, "l");
+            if (symbolLauncher instanceof View) {
+                ((View) symbolLauncher).setVisibility(View.GONE);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void applyShellPolish(InputMethodService ims) {
