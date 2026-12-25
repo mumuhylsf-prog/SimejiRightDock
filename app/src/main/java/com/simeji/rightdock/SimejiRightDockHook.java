@@ -145,6 +145,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static final ThreadLocal<Boolean> FORCE_HIRAGANA_MODE = new ThreadLocal<>();
     private static volatile WeakReference<View> originalToolbarViewRef = new WeakReference<>(null);
     private static volatile WeakReference<View> numberToolbarViewRef = new WeakReference<>(null);
+    private static volatile boolean loggedToolbarTree = false;
 
     private static volatile Object pressedCompanionKey = null;
     private static volatile Object activeNativePetals = null; // a$a[]
@@ -171,7 +172,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.1.0 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.1.1 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -532,7 +533,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         }
 
-        log("Hooked SimejiKeyboardView (v4.1.0: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.1.1: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -1556,7 +1557,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 return;
             }
             ViewGroup vg = (ViewGroup) candContainer;
-            // If candidate_container wraps a single container (e.g. FrameLayout/RelativeLayout), descend into it
+            // Descend if candidate_container wraps a single container
             while (vg.getChildCount() == 1 && vg.getChildAt(0) instanceof ViewGroup) {
                 ViewGroup inner = (ViewGroup) vg.getChildAt(0);
                 if (inner.getChildCount() >= 2) {
@@ -1565,14 +1566,16 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 }
                 vg = inner;
             }
+
             boolean composing = hasActiveComposingText();
             boolean in123 = isActiveKeyboardNumber();
+            int maxBarHeight = dpToPx(ims, 140);
 
             if (!in123 && !composing) {
-                // Capture the original 6-icon toolbar when idle in Hiragana/English mode
                 for (int i = 0; i < vg.getChildCount(); i++) {
                     View child = vg.getChildAt(i);
-                    if (child != null && child.getVisibility() == View.VISIBLE && !containsExact123Text(child)) {
+                    if (child != null && child.getVisibility() == View.VISIBLE
+                            && child.getHeight() <= maxBarHeight) {
                         originalToolbarViewRef = new WeakReference<>(child);
                         break;
                     }
@@ -1583,12 +1586,36 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             if (in123 && !composing) {
                 View origBar = originalToolbarViewRef.get();
                 View numBar = numberToolbarViewRef.get();
+                if (!loggedToolbarTree) {
+                    loggedToolbarTree = true;
+                    StringBuilder sb = new StringBuilder("candContainer children (in123=true): ");
+                    for (int i = 0; i < vg.getChildCount(); i++) {
+                        View c = vg.getChildAt(i);
+                        if (c == null) continue;
+                        String idName = "noid";
+                        try {
+                            if (c.getId() != View.NO_ID) {
+                                idName = ims.getResources().getResourceEntryName(c.getId());
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        sb.append("[").append(i).append(":")
+                                .append(c.getClass().getSimpleName())
+                                .append("#").append(idName)
+                                .append(" vis=").append(c.getVisibility())
+                                .append(" h=").append(c.getHeight())
+                                .append("] ");
+                    }
+                    log(sb.toString());
+                }
+
                 for (int i = 0; i < vg.getChildCount(); i++) {
                     View child = vg.getChildAt(i);
                     if (child == null || child == origBar) {
                         continue;
                     }
-                    if (child.getVisibility() == View.VISIBLE && containsExact123Text(child)) {
+                    if (child.getVisibility() == View.VISIBLE
+                            && (child.getHeight() == 0 || child.getHeight() <= maxBarHeight)) {
                         numBar = child;
                         numberToolbarViewRef = new WeakReference<>(child);
                         break;
@@ -1605,22 +1632,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {
         }
-    }
-
-    private static boolean containsExact123Text(View v) {
-        if (v instanceof TextView) {
-            CharSequence t = ((TextView) v).getText();
-            return t != null && "123".contentEquals(t.toString().trim());
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                if (containsExact123Text(vg.getChildAt(i))) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private void applyShellPolish(InputMethodService ims) {
