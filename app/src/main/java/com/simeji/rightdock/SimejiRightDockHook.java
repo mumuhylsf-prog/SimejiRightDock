@@ -19,12 +19,14 @@ import android.view.Display;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
@@ -141,6 +143,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile Drawable companionKaomojiDefaultIcon = null;
     private static volatile CharSequence companionKaomojiDefaultLabel = null;
     private static final ThreadLocal<Boolean> FORCE_HIRAGANA_MODE = new ThreadLocal<>();
+    private static volatile WeakReference<View> originalToolbarViewRef = new WeakReference<>(null);
+    private static volatile WeakReference<View> numberToolbarViewRef = new WeakReference<>(null);
 
     private static volatile Object pressedCompanionKey = null;
     private static volatile Object activeNativePetals = null; // a$a[]
@@ -167,7 +171,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.0.9 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.1.0 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -282,7 +286,10 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                         }
                         View kbdView = activeKbdViewRef.get();
                         if (kbdView != null) {
-                            kbdView.post(() -> syncCompanionKaomojiKeyVisual(kbdView, hasActiveComposingText()));
+                            kbdView.post(() -> {
+                                syncCompanionKaomojiKeyVisual(kbdView, hasActiveComposingText());
+                                syncFixedTopToolbar();
+                            });
                         }
                     }
                 });
@@ -339,6 +346,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         expandViewKeysTo32(kbdView, keyboard, cl);
+                        kbdView.post(() -> syncFixedTopToolbar());
                     }
                 });
 
@@ -367,7 +375,10 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                         MotionEvent ev = (MotionEvent) param.args[0];
                         if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_UP) {
                             View kbdView = (View) param.thisObject;
-                            kbdView.post(() -> syncCompanionKaomojiKeyVisual(kbdView, hasActiveComposingText()));
+                            kbdView.post(() -> {
+                                syncCompanionKaomojiKeyVisual(kbdView, hasActiveComposingText());
+                                syncFixedTopToolbar();
+                            });
                         }
                     }
                 });
@@ -483,13 +494,45 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                                 } else if (isActiveKeyboardNumber()) {
                                     syncCompanionKaomojiKeyVisual(kbdView, isInputting);
                                 }
+                                kbdView.post(() -> syncFixedTopToolbar());
                             }
                         });
             } catch (Throwable ignored) {
             }
         }
 
-        log("Hooked SimejiKeyboardView (v4.0.9: 100% native Simeji flick & input).");
+        // Prevent Simeji's 123-mode top bar (123 | ^_^ | 😀) from replacing the original toolbar when idle
+        try {
+            XposedHelpers.findAndHookMethod(
+                    View.class,
+                    "setVisibility",
+                    int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!isDualActive || !isActiveKeyboardNumber() || hasActiveComposingText()) {
+                                return;
+                            }
+                            View v = (View) param.thisObject;
+                            int vis = (Integer) param.args[0];
+                            View numBar = numberToolbarViewRef.get();
+                            View origBar = originalToolbarViewRef.get();
+                            if (numBar != null && v == numBar && vis == View.VISIBLE) {
+                                param.args[0] = View.GONE;
+                                if (origBar != null && origBar.getVisibility() != View.VISIBLE) {
+                                    origBar.setVisibility(View.VISIBLE);
+                                }
+                            } else if (origBar != null && v == origBar && vis != View.VISIBLE) {
+                                if (numBar != null) {
+                                    param.args[0] = View.VISIBLE;
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable ignored) {
+        }
+
+        log("Hooked SimejiKeyboardView (v4.1.0: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -1493,6 +1536,91 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
         return m;
+    }
+
+    private void syncFixedTopToolbar() {
+        if (!isDualActive) {
+            return;
+        }
+        InputMethodService ims = activeImsRef.get();
+        if (ims == null || ims.getWindow() == null) {
+            return;
+        }
+        try {
+            int candId = ims.getResources().getIdentifier("candidate_container", "id", ims.getPackageName());
+            if (candId == 0) {
+                return;
+            }
+            View candContainer = ims.getWindow().findViewById(candId);
+            if (!(candContainer instanceof ViewGroup)) {
+                return;
+            }
+            ViewGroup vg = (ViewGroup) candContainer;
+            // If candidate_container wraps a single container (e.g. FrameLayout/RelativeLayout), descend into it
+            while (vg.getChildCount() == 1 && vg.getChildAt(0) instanceof ViewGroup) {
+                ViewGroup inner = (ViewGroup) vg.getChildAt(0);
+                if (inner.getChildCount() >= 2) {
+                    vg = inner;
+                    break;
+                }
+                vg = inner;
+            }
+            boolean composing = hasActiveComposingText();
+            boolean in123 = isActiveKeyboardNumber();
+
+            if (!in123 && !composing) {
+                // Capture the original 6-icon toolbar when idle in Hiragana/English mode
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    View child = vg.getChildAt(i);
+                    if (child != null && child.getVisibility() == View.VISIBLE && !containsExact123Text(child)) {
+                        originalToolbarViewRef = new WeakReference<>(child);
+                        break;
+                    }
+                }
+                return;
+            }
+
+            if (in123 && !composing) {
+                View origBar = originalToolbarViewRef.get();
+                View numBar = numberToolbarViewRef.get();
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    View child = vg.getChildAt(i);
+                    if (child == null || child == origBar) {
+                        continue;
+                    }
+                    if (child.getVisibility() == View.VISIBLE && containsExact123Text(child)) {
+                        numBar = child;
+                        numberToolbarViewRef = new WeakReference<>(child);
+                        break;
+                    }
+                }
+                if (numBar != null && origBar != null) {
+                    if (numBar.getVisibility() != View.GONE) {
+                        numBar.setVisibility(View.GONE);
+                    }
+                    if (origBar.getVisibility() != View.VISIBLE) {
+                        origBar.setVisibility(View.VISIBLE);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean containsExact123Text(View v) {
+        if (v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            return t != null && "123".contentEquals(t.toString().trim());
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (containsExact123Text(vg.getChildAt(i))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void applyShellPolish(InputMethodService ims) {
