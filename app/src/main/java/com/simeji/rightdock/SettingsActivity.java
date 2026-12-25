@@ -178,6 +178,14 @@ public class SettingsActivity extends Activity {
         blendNavSwitch.setOnCheckedChangeListener((btn, checked) ->
                 prefs.edit().putBoolean(PrefsConfig.KEY_BLEND_NAV_BAR, checked).apply());
 
+        Switch compactTopSwitch = addSwitchRow(
+                root,
+                "压缩顶栏为紧凑单行（推荐开启）",
+                "隐藏顶栏上方多余的宠物/推荐空白行，保留单行工具栏与候选词栏",
+                current.compactTopBar);
+        compactTopSwitch.setOnCheckedChangeListener((btn, checked) ->
+                prefs.edit().putBoolean(PrefsConfig.KEY_COMPACT_TOP_BAR, checked).apply());
+
         // 5. Threshold & Debug
         addSectionTitle(root, "触发阈值与调试");
 
