@@ -24,7 +24,6 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
@@ -34,6 +33,7 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -53,30 +53,26 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * Native 32-key Simeji Keyboard/Key 8-column dual-keyboard hook (v3.1.0):
+ * Native 32-key Simeji dual-keyboard hook (v3.2.0):
  *
- * - Keeps mKeys at EXACTLY 20 original Key objects so Simeji's internal composing-state
- *   indexing (^_^ -> ゛゜小, 123 -> カナ, ␣ -> 変換) never breaks or overwrites companion '0'.
- * - Expands m2019Keys & m2019NoPaddingKeys to 32 real Keyboard$Key objects so Simeji's own
- *   native renderer draws all 32 keys with identical skin, font, keycaps, and @ 0 # sub-labels.
- * - Syncs icon/label/codes changes from mKeys[0..19] -> m2019Keys[0..19] on setKeyInputStatus /
- *   changeShiftKeys / invalidateKey so dakuten/composing icons update immediately.
- * - Leaves Simeji's toolbar and candidate bar 100% intact.
- * - Uses a Simeji-identical green pentagon flick bubble for companion 4-way flick.
+ * - Keeps Keyboard.mKeys / m2019Keys / m2019NoPaddingKeys at EXACTLY 20 keys (so
+ *   keyboard.getKeys().size() == 20 ALWAYS! Simeji's ^_^ -> ゛゜小, 123 -> カナ, ␣ -> 変換
+ *   work 100% natively and companion '0' can NEVER be overwritten as ^_^).
+ * - Expands ONLY SimejiKeyboardView.mKeys (Key[20] -> Key[32]) in setKeyboard() after-hook,
+ *   so Simeji's own native onDrawKeys2019 draws all 32 keys with identical skin, font, and keycaps.
+ * - Preloads Simeji's real keyboard_12key_simeji_symbol_port_2019 XML on first launch so
+ *   @ 0 # show authentic Simeji sub-labels (& @ ~ ..., + 0 = %, . # ^ ,) immediately.
  */
 public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "[SimejiRightDock] ";
 
-    private static final String CLS_KEYBOARD = "jp.baidu.simeji.keyboard.Keyboard";
     private static final String CLS_KEY = "jp.baidu.simeji.keyboard.Keyboard$Key";
     private static final String CLS_SIMEJI_KBD = "jp.baidu.simeji.keyboard.SimejiKeyboard";
     private static final String CLS_SIMEJI_KBD_VIEW = "jp.baidu.simeji.keyboard.SimejiKeyboardView";
-    private static final String CLS_KBD_VIEW_D = "com.adamrocker.android.input.simeji.kbd.d";
     private static final String CLS_KEY_DRAW_HELP = "jp.baidu.simeji.keyboard.SimejiKeyboardView$KeyDrawHelp";
 
     private static final String[] ALL_LIST_FIELDS = {"mKeys", "m2019Keys", "m2019NoPaddingKeys"};
-    private static final String[] DRAW_LIST_FIELDS = {"m2019Keys", "m2019NoPaddingKeys"};
 
     private static final int COMPANION_CODE_BASE = -90001;
     private static final String FLICK_BUBBLE_TAG = "SIMEJI_COMPANION_FLICK_BUBBLE";
@@ -93,16 +89,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             {{"4", "○", "×", "△", "4"}, {"5", "*", "・", "&", "5"}, {"6", "+", "-", "=", "6"}},
             {{"7", "「", "」", "(", ")"}, {"8", ":", "@", "~", "8"}, {"9", "^", "|", "\\", "/"}},
             {{"@", "&", "~", "…", "_"}, {"0", "+", "=", "%", "-"}, {"#", ".", "^", ",", "*"}}
-    };
-
-    private static final String[][] NUM_ROW3_TOP_SUB = {
-            {"~"}, {"="}, {"^"}
-    };
-
-    private static final String[][] NUM_ROW3_SUBLABELS = {
-            {"&", "~", "…"},
-            {"+", "=", "%"},
-            {".", "^", ","}
     };
 
     private static final String[][] FALLBACK_KANA_LABELS = {
@@ -141,11 +127,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
     private static volatile Object[][] cachedKanaCenterKeys = null;
     private static volatile Object[][] cachedNumCenterKeys = null;
+    private static volatile boolean preloadedNumTried = false;
+
     private static volatile Object pressedCompanionKey = null;
     private static volatile float companionDownX = 0f;
     private static volatile float companionDownY = 0f;
     private static volatile int lastCompanionFlickDir = -1;
-    private static final ThreadLocal<Boolean> IN_SYNC = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -162,7 +149,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v3.1.0 hybrid 20/32-key native hook in package: " + lpparam.packageName);
+        log("Loaded v3.2.0 (Keyboard=20, View.mKeys=32) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -301,7 +288,20 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             reloadAndUpdateState(ims);
                         }
 
-                        transformOrRestoreKeyboard(kbdView.getContext(), keyboard, cl, true);
+                        // Step 1: Reposition ONLY the 20 original keys inside Keyboard (size stays 20!)
+                        reposition20KeysOnKeyboard(kbdView.getContext(), keyboard, cl, true);
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        View kbdView = (View) param.thisObject;
+                        Object keyboard = param.args[0];
+                        if (keyboard == null || !isDualActive) {
+                            return;
+                        }
+                        // Step 2: Expand ONLY SimejiKeyboardView.mKeys (Key[20] -> Key[32])
+                        // so Simeji natively renders all 32 keys while Keyboard.getKeys() stays 20!
+                        expandViewKeysTo32(kbdView, keyboard, cl);
                     }
                 });
 
@@ -323,57 +323,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        Class<?> kbdViewDClass = XposedHelpers.findClassIfExists(CLS_KBD_VIEW_D, cl);
-        if (kbdViewDClass != null) {
-            XposedHelpers.findAndHookMethod(
-                    kbdViewDClass,
-                    "setKeyInputStatus",
-                    boolean.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (!isDualActive) {
-                                return;
-                            }
-                            syncMKeysToDrawLists((View) param.thisObject, cl);
-                        }
-                    });
-        }
-
-        Class<?> kbdClass = XposedHelpers.findClassIfExists(CLS_KEYBOARD, cl);
-        if (kbdClass != null) {
-            XposedHelpers.findAndHookMethod(
-                    kbdClass,
-                    "changeShiftKeys",
-                    boolean.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (!isDualActive) {
-                                return;
-                            }
-                            View kbdView = activeKbdViewRef.get();
-                            if (kbdView != null) {
-                                syncMKeysToDrawLists(kbdView, cl);
-                            }
-                        }
-                    });
-        }
-
-        XposedHelpers.findAndHookMethod(
-                kbdViewClass,
-                "invalidateShiftChange",
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!isDualActive) {
-                            return;
-                        }
-                        syncMKeysToDrawLists((View) param.thisObject, cl);
-                    }
-                });
-
-        log("Hooked SimejiKeyboardView (v3.1.0: mKeys=20, m2019Keys=32 native).");
+        log("Hooked SimejiKeyboardView (v3.2.0: Keyboard=20, View.mKeys=32).");
     }
 
     private void hookPaintTextSize() {
@@ -424,7 +374,34 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         return active;
     }
 
-    private void transformOrRestoreKeyboard(
+    /**
+     * Preloads Simeji's authentic keyboard_12key_simeji_symbol_port_2019 XML once on startup
+     * so @ 0 # show Simeji's real native sub-labels (& @ ~ ..., + 0 = %, . # ^ ,) from first launch.
+     */
+    private void ensurePreloadedNumberKeys(Context context, ClassLoader cl) {
+        if (cachedNumCenterKeys != null || preloadedNumTried) {
+            return;
+        }
+        preloadedNumTried = true;
+        try {
+            int resId = context.getResources().getIdentifier(
+                    "keyboard_12key_simeji_symbol_port_2019", "xml", context.getPackageName());
+            if (resId == 0) {
+                return;
+            }
+            Class<?> simejiKbdClass = XposedHelpers.findClass(CLS_SIMEJI_KBD, cl);
+            Object numKbd = XposedHelpers.newInstance(simejiKbdClass, context, resId);
+            KeyboardMultiListSnapshot numSnap = KeyboardMultiListSnapshot.capture(numKbd);
+            if (numSnap != null) {
+                cachedNumCenterKeys = numSnap.primaryListSnap.center3x4Keys;
+                log("Preloaded authentic symbol_port_2019 number keys for first launch.");
+            }
+        } catch (Throwable t) {
+            log("Preload symbol_port_2019 skipped: " + t);
+        }
+    }
+
+    private void reposition20KeysOnKeyboard(
             Context context,
             Object keyboard,
             ClassLoader cl,
@@ -448,6 +425,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 cachedNumCenterKeys = snap.primaryListSnap.center3x4Keys;
             } else {
                 cachedKanaCenterKeys = snap.primaryListSnap.center3x4Keys;
+                ensurePreloadedNumberKeys(context, cl);
             }
 
             if (detect123Transition && config.swapOn123) {
@@ -471,123 +449,17 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             int rightColW = totalWidth - (colW * 7 + gapPx);
             boolean activeOnRight = snap.isNumberKeyboard ? !kanaOnRight : kanaOnRight;
 
-            Class<?> keyClass = XposedHelpers.findClass(CLS_KEY, cl);
-            Constructor<?> copyCtor = keyClass.getConstructor(keyClass);
-
-            boolean has2019DrawList = snap.listSnapshots.containsKey("m2019Keys")
-                    || snap.listSnapshots.containsKey("m2019NoPaddingKeys");
-
-            for (Map.Entry<String, ListSnapshot> entry : snap.listSnapshots.entrySet()) {
-                String fieldName = entry.getKey();
-                ListSnapshot ls = entry.getValue();
-
-                // 1. Reposition this list's OWN 20 original Key objects
+            // Reposition ONLY the 20 original Key objects in-place (Keyboard lists ALWAYS stay size 20!)
+            for (ListSnapshot ls : snap.listSnapshots.values()) {
                 for (int r = 0; r < 4; r++) {
-                    Object leftFn = ls.grid4x5[r][0];
-                    applyKeyGeometry(leftFn, 0, ls.rowY[r], colW, ls.rowH[r], cl, false);
-
+                    applyKeyGeometry(ls.grid4x5[r][0], 0, ls.rowY[r], colW, ls.rowH[r], cl, false);
                     for (int c = 0; c < 3; c++) {
-                        Object activeKey = ls.grid4x5[r][c + 1];
                         int x = activeOnRight
                                 ? (colW * 4 + gapPx + c * colW)
                                 : (colW + c * colW);
-                        applyKeyGeometry(activeKey, x, ls.rowY[r], colW, ls.rowH[r], cl, false);
+                        applyKeyGeometry(ls.grid4x5[r][c + 1], x, ls.rowY[r], colW, ls.rowH[r], cl, false);
                     }
-
-                    Object rightFn = ls.grid4x5[r][4];
-                    applyKeyGeometry(rightFn, colW * 7 + gapPx, ls.rowY[r], rightColW, ls.rowH[r], cl, false);
-                }
-
-                // KEY INSIGHT: Keep mKeys at EXACTLY 20 keys whenever m2019Keys exists!
-                // Simeji's logic indexes mKeys by size()-N (^_^, 123, ␣), while SimejiKeyboardView
-                // renders m2019Keys (32 native Keyboard$Key objects).
-                boolean expandTo32 = !has2019DrawList || !"mKeys".equals(fieldName);
-                List<Object> targetList = getKeyListField(keyboard, fieldName);
-
-                if (!expandTo32) {
-                    if (targetList != null && targetList.size() != 20) {
-                        targetList.clear();
-                        targetList.addAll(ls.originalKeys);
-                    }
-                    continue;
-                }
-
-                List<Object> updatedList = new ArrayList<>(32);
-                updatedList.addAll(ls.originalKeys);
-
-                int idx = 0;
-                for (int r = 0; r < 4; r++) {
-                    for (int c = 0; c < 3; c++) {
-                        int syntheticCode = COMPANION_CODE_BASE - idx;
-                        idx++;
-                        Object template = ls.grid4x5[r][c + 1];
-                        Object compKey;
-                        String commitText;
-
-                        if (snap.isNumberKeyboard) {
-                            Object cachedKana = (cachedKanaCenterKeys != null) ? cachedKanaCenterKeys[r][c] : null;
-                            if (cachedKana != null) {
-                                compKey = copyCtor.newInstance(cachedKana);
-                                CharSequence lbl = (CharSequence) XposedHelpers.getObjectField(cachedKana, "label");
-                                commitText = lbl != null ? lbl.toString() : FALLBACK_KANA_LABELS[r][c];
-                            } else {
-                                compKey = copyCtor.newInstance(template);
-                                commitText = FALLBACK_KANA_LABELS[r][c];
-                                XposedHelpers.setObjectField(compKey, "label", commitText);
-                                XposedHelpers.setObjectField(compKey, "icon", null);
-                                XposedHelpers.setObjectField(compKey, "iconPreview", null);
-                            }
-                        } else {
-                            Object cachedNum = (cachedNumCenterKeys != null) ? cachedNumCenterKeys[r][c] : null;
-                            commitText = NUM_LABELS[r][c];
-                            if (cachedNum != null) {
-                                compKey = copyCtor.newInstance(cachedNum);
-                                XposedHelpers.setObjectField(compKey, "label", commitText);
-                                XposedHelpers.setObjectField(compKey, "icon", null);
-                                XposedHelpers.setObjectField(compKey, "iconPreview", null);
-                            } else {
-                                compKey = copyCtor.newInstance(template);
-                                XposedHelpers.setObjectField(compKey, "label", commitText);
-                                XposedHelpers.setObjectField(compKey, "icon", null);
-                                XposedHelpers.setObjectField(compKey, "iconPreview", null);
-                                if (r == 3) {
-                                    XposedHelpers.setObjectField(compKey, "topLabel", NUM_ROW3_TOP_SUB[c][0]);
-                                    XposedHelpers.setObjectField(compKey, "subLabels", NUM_ROW3_SUBLABELS[c]);
-                                } else {
-                                    XposedHelpers.setObjectField(compKey, "topLabel", null);
-                                    XposedHelpers.setObjectField(compKey, "subLabels", null);
-                                }
-                            }
-                        }
-
-                        XposedHelpers.setObjectField(compKey, "codes", new int[]{syntheticCode});
-                        XposedHelpers.setIntField(compKey, "backIndex", -1);
-                        XposedHelpers.setIntField(compKey, "shiftCode", 0);
-                        XposedHelpers.setObjectField(compKey, "shiftLabel", null);
-                        XposedHelpers.setObjectField(compKey, "keyboard", keyboard);
-                        XposedHelpers.setBooleanField(compKey, "functionKey", false);
-                        XposedHelpers.setBooleanField(compKey, "pressed", false);
-                        XposedHelpers.setBooleanField(compKey, "on", false);
-                        XposedHelpers.setBooleanField(compKey, "selected", false);
-
-                        int compX = activeOnRight
-                                ? (colW + c * colW)
-                                : (colW * 4 + gapPx + c * colW);
-                        applyKeyGeometry(compKey, compX, ls.rowY[r], colW, ls.rowH[r], cl, true);
-
-                        String[] flickChars = snap.isNumberKeyboard
-                                ? KANA_FLICK[r][c]
-                                : NUM_FLICK[r][c];
-                        COMPANION_KEYS.put(compKey, new CompanionKeyMeta(commitText, flickChars, snap.isNumberKeyboard && r == 3 && c == 0));
-                        updatedList.add(compKey);
-                    }
-                }
-
-                if (targetList != null) {
-                    targetList.clear();
-                    targetList.addAll(updatedList);
-                } else {
-                    XposedHelpers.setObjectField(keyboard, fieldName, updatedList);
+                    applyKeyGeometry(ls.grid4x5[r][4], colW * 7 + gapPx, ls.rowY[r], rightColW, ls.rowH[r], cl, false);
                 }
             }
 
@@ -605,73 +477,126 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {
             }
         } catch (Throwable t) {
-            log("Error transforming keyboard: " + t);
+            log("Error repositioning 20 keys: " + t);
         }
     }
 
     /**
-     * Copies any icon/label/codes changes made by Simeji on the 20-key mKeys list
-     * (^_^ -> ゛゜小, 123 -> カナ, ␣ -> 変換) into the 32-key m2019Keys draw list and redraws.
+     * Expands ONLY SimejiKeyboardView.mKeys from Key[20] to Key[32], keeping indices 0..19 as
+     * Simeji's exact 20 Key references and appending 12 native companion Keyboard$Key objects.
      */
-    private void syncMKeysToDrawLists(View kbdView, ClassLoader cl) {
-        if (Boolean.TRUE.equals(IN_SYNC.get())) {
-            return;
-        }
-        IN_SYNC.set(Boolean.TRUE);
+    private void expandViewKeysTo32(View kbdView, Object keyboard, ClassLoader cl) {
         try {
-            Object keyboard = XposedHelpers.callMethod(kbdView, "getKeyboard");
-            if (keyboard == null) {
-                keyboard = activeKeyboardRef.get();
-            }
-            if (keyboard == null) {
+            KeyboardMultiListSnapshot snap = KEYBOARD_SNAPSHOTS.get(keyboard);
+            if (snap == null) {
                 return;
             }
-            List<Object> mKeys = getKeyListField(keyboard, "mKeys");
-            if (mKeys == null || mKeys.size() != 20) {
+            Object rawArr = XposedHelpers.getObjectField(kbdView, "mKeys");
+            if (rawArr == null || !rawArr.getClass().isArray()) {
                 return;
             }
-            for (String drawField : DRAW_LIST_FIELDS) {
-                List<Object> drawList = getKeyListField(keyboard, drawField);
-                if (drawList == null || drawList.size() < 20) {
-                    continue;
-                }
-                for (int i = 0; i < 20; i++) {
-                    Object src = mKeys.get(i);
-                    Object dst = drawList.get(i);
-                    if (src == null || dst == null || src == dst) {
-                        continue;
-                    }
-                    Drawable icon = (Drawable) XposedHelpers.getObjectField(src, "icon");
-                    CharSequence label = (CharSequence) XposedHelpers.getObjectField(src, "label");
-                    Object codes = XposedHelpers.getObjectField(src, "codes");
-                    Drawable dstIcon = (Drawable) XposedHelpers.getObjectField(dst, "icon");
-                    CharSequence dstLabel = (CharSequence) XposedHelpers.getObjectField(dst, "label");
-                    if (icon != dstIcon || !eq(label, dstLabel)) {
-                        XposedHelpers.setObjectField(dst, "icon", icon);
-                        XposedHelpers.setObjectField(dst, "label", label);
-                        XposedHelpers.setObjectField(dst, "codes", codes);
-                        resetKeyHelp(dst, cl, false);
-                    }
-                }
+            int len = Array.getLength(rawArr);
+            if (len != 20) {
+                return;
             }
-            XposedHelpers.callMethod(kbdView, "invalidateAllKeys");
-        } catch (Throwable ignored) {
-            kbdView.invalidate();
-        } finally {
-            IN_SYNC.set(Boolean.FALSE);
-        }
-    }
 
-    private static boolean eq(CharSequence a, CharSequence b) {
-        if (a == b) return true;
-        if (a == null || b == null) return false;
-        return a.toString().equals(b.toString());
+            int totalWidth = snap.totalWidth;
+            if (totalWidth <= 0) {
+                totalWidth = XposedHelpers.getIntField(keyboard, "mTotalWidth");
+            }
+            if (totalWidth <= 0) {
+                return;
+            }
+
+            Context ctx = kbdView.getContext();
+            int gapPx = dpToPx(ctx, config.centerGapDp);
+            int usableW = Math.max(8, totalWidth - gapPx);
+            int colW = usableW / 8;
+            boolean activeOnRight = snap.isNumberKeyboard ? !kanaOnRight : kanaOnRight;
+
+            Class<?> keyClass = XposedHelpers.findClass(CLS_KEY, cl);
+            Constructor<?> copyCtor = keyClass.getConstructor(keyClass);
+            Object expandedArr = Array.newInstance(keyClass, 32);
+
+            // Copy original 20 Key references verbatim into indices 0..19
+            for (int i = 0; i < 20; i++) {
+                Array.set(expandedArr, i, Array.get(rawArr, i));
+            }
+
+            ListSnapshot ls = snap.primaryListSnap;
+            int idx = 0;
+            for (int r = 0; r < 4; r++) {
+                for (int c = 0; c < 3; c++) {
+                    int syntheticCode = COMPANION_CODE_BASE - idx;
+                    Object template = ls.grid4x5[r][c + 1];
+                    Object compKey;
+                    String commitText;
+
+                    if (snap.isNumberKeyboard) {
+                        Object cachedKana = (cachedKanaCenterKeys != null) ? cachedKanaCenterKeys[r][c] : null;
+                        if (cachedKana != null) {
+                            compKey = copyCtor.newInstance(cachedKana);
+                            CharSequence lbl = (CharSequence) XposedHelpers.getObjectField(cachedKana, "label");
+                            commitText = lbl != null ? lbl.toString() : FALLBACK_KANA_LABELS[r][c];
+                        } else {
+                            compKey = copyCtor.newInstance(template);
+                            commitText = FALLBACK_KANA_LABELS[r][c];
+                            XposedHelpers.setObjectField(compKey, "label", commitText);
+                            XposedHelpers.setObjectField(compKey, "icon", null);
+                            XposedHelpers.setObjectField(compKey, "iconPreview", null);
+                        }
+                    } else {
+                        Object cachedNum = (cachedNumCenterKeys != null) ? cachedNumCenterKeys[r][c] : null;
+                        commitText = NUM_LABELS[r][c];
+                        if (cachedNum != null) {
+                            compKey = copyCtor.newInstance(cachedNum);
+                            XposedHelpers.setObjectField(compKey, "label", commitText);
+                            XposedHelpers.setObjectField(compKey, "icon", null);
+                            XposedHelpers.setObjectField(compKey, "iconPreview", null);
+                        } else {
+                            compKey = copyCtor.newInstance(template);
+                            XposedHelpers.setObjectField(compKey, "label", commitText);
+                            XposedHelpers.setObjectField(compKey, "icon", null);
+                            XposedHelpers.setObjectField(compKey, "iconPreview", null);
+                            XposedHelpers.setObjectField(compKey, "topLabel", null);
+                            XposedHelpers.setObjectField(compKey, "subLabels", null);
+                        }
+                    }
+
+                    XposedHelpers.setObjectField(compKey, "codes", new int[]{syntheticCode});
+                    XposedHelpers.setIntField(compKey, "backIndex", -1);
+                    XposedHelpers.setIntField(compKey, "shiftCode", 0);
+                    XposedHelpers.setObjectField(compKey, "shiftLabel", null);
+                    XposedHelpers.setObjectField(compKey, "keyboard", keyboard);
+                    XposedHelpers.setBooleanField(compKey, "functionKey", false);
+                    XposedHelpers.setBooleanField(compKey, "pressed", false);
+                    XposedHelpers.setBooleanField(compKey, "on", false);
+                    XposedHelpers.setBooleanField(compKey, "selected", false);
+
+                    int compX = activeOnRight
+                            ? (colW + c * colW)
+                            : (colW * 4 + gapPx + c * colW);
+                    applyKeyGeometry(compKey, compX, ls.rowY[r], colW, ls.rowH[r], cl, true);
+
+                    String[] flickChars = snap.isNumberKeyboard
+                            ? KANA_FLICK[r][c]
+                            : NUM_FLICK[r][c];
+                    COMPANION_KEYS.put(compKey, new CompanionKeyMeta(
+                            commitText, flickChars, snap.isNumberKeyboard && r == 3 && c == 0));
+
+                    Array.set(expandedArr, 20 + idx, compKey);
+                    idx++;
+                }
+            }
+
+            XposedHelpers.setObjectField(kbdView, "mKeys", expandedArr);
+        } catch (Throwable t) {
+            log("Error expanding View.mKeys to 32: " + t);
+        }
     }
 
     private void restoreMultiListSnapshot(Object keyboard, KeyboardMultiListSnapshot snap, ClassLoader cl) {
-        for (Map.Entry<String, ListSnapshot> entry : snap.listSnapshots.entrySet()) {
-            String fieldName = entry.getKey();
-            ListSnapshot ls = entry.getValue();
+        for (ListSnapshot ls : snap.listSnapshots.values()) {
             for (int i = 0; i < ls.originalKeys.size(); i++) {
                 Object key = ls.originalKeys.get(i);
                 KeyGeom g = ls.originalGeoms.get(i);
@@ -683,11 +608,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 XposedHelpers.setFloatField(key, "frameWidth", g.frameWidth);
                 XposedHelpers.setIntField(key, "gap", g.gap);
                 resetKeyHelp(key, cl, false);
-            }
-            List<Object> targetList = getKeyListField(keyboard, fieldName);
-            if (targetList != null) {
-                targetList.clear();
-                targetList.addAll(ls.originalKeys);
             }
         }
         XposedHelpers.setObjectField(keyboard, "mGridNeighbors", null);
@@ -833,7 +753,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             return;
         }
         if (meta.isKaomojiSlot) {
-            // Invoke Simeji's real kaomoji / dakuten keycode (48) via OnKeyboardActionListener
             try {
                 Object listener = XposedHelpers.callMethod(kbdView, "getOnKeyboardActionListener");
                 if (listener != null) {
@@ -856,9 +775,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Draws a Simeji-identical green pentagon directional flick bubble right above the key.
-     */
     private void showNativePentagonBubble(View kbdView, Object key, int dir) {
         CompanionKeyMeta meta = COMPANION_KEYS.get(key);
         InputMethodService ims = activeImsRef.get();
@@ -950,7 +866,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             inputArea.setClipToOutline(false);
         }
 
-        // Leave Simeji's toolbar & candidate_container 100% intact (never crush candidate_container!)
         View simejiInputView = null;
         for (int i = 0; i < inputFrame.getChildCount(); i++) {
             View child = inputFrame.getChildAt(i);
@@ -996,7 +911,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         if (kbdView == null || keyboard == null) {
             return;
         }
-        transformOrRestoreKeyboard(kbdView.getContext(), keyboard, kbdView.getClass().getClassLoader(), false);
+        reposition20KeysOnKeyboard(kbdView.getContext(), keyboard, kbdView.getClass().getClassLoader(), false);
         try {
             XposedHelpers.callMethod(kbdView, "setKeyboard", keyboard);
             XposedHelpers.callMethod(kbdView, "invalidateAllKeys");
@@ -1097,7 +1012,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         XposedBridge.log(TAG + msg);
     }
 
-    /** Simeji-style green pentagon bubble with downward pointer matching native flick preview. */
     private static final class PentagonBubbleDrawable extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
