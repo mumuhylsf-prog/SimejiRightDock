@@ -129,6 +129,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
     private static volatile Object[][] cachedKanaCenterKeys = null;
     private static volatile Object[][] cachedNumCenterKeys = null;
+    private static volatile int cachedKanaTextSize = 0;
+    private static volatile int cachedNumTextSize = 0;
     private static volatile boolean preloadedNumTried = false;
     private static volatile Object cachedKanaReplaceTable = null;
     private static volatile Object cachedTemplateRow = null;
@@ -141,7 +143,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile Drawable companionKaomojiDefaultIcon = null;
     private static volatile CharSequence companionKaomojiDefaultLabel = null;
     private static final ThreadLocal<Boolean> FORCE_HIRAGANA_MODE = new ThreadLocal<>();
-    private static volatile WeakReference<Object> activeToolbarHostRef = new WeakReference<>(null);
 
     private static volatile Object pressedCompanionKey = null;
     private static volatile Object activeNativePetals = null; // a$a[]
@@ -168,7 +169,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.1.6 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.2.0 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -340,9 +341,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                             return;
                         }
                         expandViewKeysTo32(kbdView, keyboard, cl);
-                        if (isActiveKeyboardNumber() && !hasActiveComposingText()) {
-                            kbdView.post(() -> enforceOriginalToolbarOnHost(activeToolbarHostRef.get()));
-                        }
                     }
                 });
 
@@ -493,29 +491,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
 
-        // Keep Simeji's original 6-icon BaseLauncher (e1.j.k) fixed in 123 idle mode instead of
-        // switching to SymbolLauncher (e1.j.l = 123 | ^_^ | 😀) inside e1.j.C().
-        Class<?> toolbarHostCls = XposedHelpers.findClassIfExists("e1.j", cl);
-        if (toolbarHostCls != null) {
-            try {
-                XposedHelpers.findAndHookMethod(
-                        toolbarHostCls,
-                        "C",
-                        new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam param) {
-                                Object host = param.thisObject;
-                                activeToolbarHostRef = new WeakReference<>(host);
-                                if (isDualActive && isActiveKeyboardNumber() && !hasActiveComposingText()) {
-                                    enforceOriginalToolbarOnHost(host);
-                                }
-                            }
-                        });
-            } catch (Throwable ignored) {
-            }
-        }
-
-        log("Hooked SimejiKeyboardView (v4.1.6: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.2.0: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -584,6 +560,13 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             KeyboardMultiListSnapshot numSnap = KeyboardMultiListSnapshot.capture(numKbd);
             if (numSnap != null) {
                 cachedNumCenterKeys = numSnap.primaryListSnap.center3x4Keys;
+                try {
+                    int ts = XposedHelpers.getIntField(numKbd, "mTextSize");
+                    if (ts > 0) {
+                        cachedNumTextSize = ts;
+                    }
+                } catch (Throwable ignored) {
+                }
             }
         } catch (Throwable t) {
             log("Preload symbol_port_2019 skipped: " + t);
@@ -612,11 +595,25 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
             if (snap.isNumberKeyboard) {
                 cachedNumCenterKeys = snap.primaryListSnap.center3x4Keys;
+                try {
+                    int ts = XposedHelpers.getIntField(keyboard, "mTextSize");
+                    if (ts > 0) {
+                        cachedNumTextSize = ts;
+                    }
+                } catch (Throwable ignored) {
+                }
             } else {
                 // Only cache Japanese Hiragana 12-key (Row 0 Col 1 == "あ") so 123 mode
                 // never accidentally displays English 9-key as its companion.
                 if (snap.isJapaneseKanaKeyboard) {
                     cachedKanaCenterKeys = snap.primaryListSnap.center3x4Keys;
+                    try {
+                        int ts = XposedHelpers.getIntField(keyboard, "mTextSize");
+                        if (ts > 0) {
+                            cachedKanaTextSize = ts;
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     try {
                         Object kaomojiKey = cachedKanaCenterKeys[3][0];
                         if (kaomojiKey != null) {
@@ -774,7 +771,23 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     int compX = activeOnRight
                             ? (colW + c * colW)
                             : (colW * 4 + gapPx + c * colW);
-                    applyKeyGeometry(compKey, compX, ls.rowY[r], colW, ls.rowH[r], cl, true);
+                    applyKeyGeometryFromTemplate(compKey, template, compX, ls.rowY[r], colW, ls.rowH[r], cl, true);
+
+                    // Normalize companion font size so numbers stay identical across JP <-> EN switches
+                    // and companion Kana matches native Kana text size even while 123 is active.
+                    try {
+                        int activeTextSize = XposedHelpers.getIntField(keyboard, "mTextSize");
+                        int targetTextSize = snap.isNumberKeyboard ? cachedKanaTextSize : cachedNumTextSize;
+                        if (activeTextSize > 0 && targetTextSize > 0 && activeTextSize != targetTextSize) {
+                            float origScale = XposedHelpers.getFloatField(compKey, "keyLabelScale");
+                            if (origScale <= 0f) {
+                                origScale = 1.0f;
+                            }
+                            XposedHelpers.setFloatField(compKey, "keyLabelScale",
+                                    origScale * ((float) targetTextSize / (float) activeTextSize));
+                        }
+                    } catch (Throwable ignored) {
+                    }
 
                     String[] flickChars = snap.isNumberKeyboard
                             ? KANA_FLICK[r][c]
@@ -834,6 +847,41 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         XposedHelpers.setIntField(key, "height", height);
         XposedHelpers.setFloatField(key, "width2019", (float) width);
         XposedHelpers.setFloatField(key, "frameWidth", (float) width);
+        XposedHelpers.setIntField(key, "gap", 0);
+        resetKeyHelp(key, cl, forceNewHelp);
+    }
+
+    /**
+     * Applies exact pixel geometry to a companion key by syncing frameHeight, height, y, and edgeFlags
+     * from the active keyboard's same-row template key so left & right 3x4 pads match to 0px.
+     */
+    private void applyKeyGeometryFromTemplate(
+            Object key, Object template, int x, int y, int width, int height, ClassLoader cl, boolean forceNewHelp) {
+        int finalY = y;
+        int finalH = height;
+        float finalFrameH = (float) height;
+        int finalEdgeFlags = 0;
+        if (template != null) {
+            try {
+                finalY = XposedHelpers.getIntField(template, "y");
+                finalH = XposedHelpers.getIntField(template, "height");
+                finalFrameH = XposedHelpers.getFloatField(template, "frameHeight");
+                // Keep only vertical edge flags (EDGE_TOP=4, EDGE_BOTTOM=8); clear horizontal edges
+                finalEdgeFlags = XposedHelpers.getIntField(template, "edgeFlags") & (4 | 8);
+            } catch (Throwable ignored) {
+            }
+        }
+        XposedHelpers.setIntField(key, "x", x);
+        XposedHelpers.setIntField(key, "y", finalY);
+        XposedHelpers.setIntField(key, "width", width);
+        XposedHelpers.setIntField(key, "height", finalH);
+        XposedHelpers.setFloatField(key, "width2019", (float) width);
+        XposedHelpers.setFloatField(key, "frameWidth", (float) width);
+        try {
+            XposedHelpers.setFloatField(key, "frameHeight", finalFrameH);
+            XposedHelpers.setIntField(key, "edgeFlags", finalEdgeFlags);
+        } catch (Throwable ignored) {
+        }
         XposedHelpers.setIntField(key, "gap", 0);
         resetKeyHelp(key, cl, forceNewHelp);
     }
@@ -1519,45 +1567,6 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             }
         }
         return m;
-    }
-
-    private void enforceOriginalToolbarOnHost(Object host) {
-        if (host == null || !isDualActive || !isActiveKeyboardNumber() || hasActiveComposingText()) {
-            return;
-        }
-        try {
-            XposedHelpers.setIntField(host, "t", 0);
-            Object baseLauncher = XposedHelpers.getObjectField(host, "k");
-            if (baseLauncher != null) {
-                XposedHelpers.callMethod(baseLauncher, "setVisibility", View.VISIBLE);
-                try {
-                    XposedHelpers.callMethod(baseLauncher, "r");
-                } catch (Throwable ignored) {
-                }
-            }
-            Object symbolLauncher = XposedHelpers.getObjectField(host, "l");
-            if (symbolLauncher instanceof View) {
-                ((View) symbolLauncher).setVisibility(View.GONE);
-            }
-            Object clipLauncher = XposedHelpers.getObjectField(host, "m");
-            if (clipLauncher instanceof View) {
-                ((View) clipLauncher).setVisibility(View.GONE);
-            }
-            Object soraLauncher = XposedHelpers.getObjectField(host, "n");
-            if (soraLauncher instanceof View) {
-                ((View) soraLauncher).setVisibility(View.GONE);
-            }
-            try {
-                XposedHelpers.callMethod(host, "c");
-            } catch (Throwable ignored) {
-            }
-            if (host instanceof View) {
-                ((View) host).requestLayout();
-                ((View) host).invalidate();
-            }
-        } catch (Throwable t) {
-            log("enforceOriginalToolbarOnHost error: " + t);
-        }
     }
 
     private void applyShellPolish(InputMethodService ims) {
