@@ -75,7 +75,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static final String[] ALL_LIST_FIELDS = {"mKeys", "m2019Keys", "m2019NoPaddingKeys"};
 
     private static final int COMPANION_CODE_BASE = -90001;
-    private static final String FLICK_BUBBLE_TAG = "SIMEJI_COMPANION_FLICK_BUBBLE";
+    private static final String FLICK_FLOWER_TAG = "SIMEJI_COMPANION_FLICK_FLOWER";
 
     private static final String[][] NUM_LABELS = {
             {"1", "2", "3"},
@@ -84,11 +84,16 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             {"@", "0", "#"}
     };
 
+    /**
+     * Exact native Simeji 123 flick table:
+     * - 1..9 are plain single-tap digits (null = no flick flower, matching native Simeji).
+     * - @, 0, # have 3-way flick {center, left, up, right, down(null)}.
+     */
     private static final String[][][] NUM_FLICK = {
-            {{"1", "☆", "♪", "→", "1"}, {"2", "¥", "$", "€", "2"}, {"3", "%", "°", "#", "3"}},
-            {{"4", "○", "×", "△", "4"}, {"5", "*", "・", "&", "5"}, {"6", "+", "-", "=", "6"}},
-            {{"7", "「", "」", "(", ")"}, {"8", ":", "@", "~", "8"}, {"9", "^", "|", "\\", "/"}},
-            {{"@", "&", "~", "…", "_"}, {"0", "+", "=", "%", "-"}, {"#", ".", "^", ",", "*"}}
+            {null, null, null},
+            {null, null, null},
+            {null, null, null},
+            {{"@", "&", "~", "…", null}, {"0", "+", "=", "%", null}, {"#", ".", "^", ",", null}}
     };
 
     private static final String[][] FALLBACK_KANA_LABELS = {
@@ -102,7 +107,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             {{"あ", "い", "う", "え", "お"}, {"か", "き", "く", "け", "こ"}, {"さ", "し", "す", "せ", "そ"}},
             {{"た", "ち", "つ", "て", "と"}, {"な", "に", "ぬ", "ね", "の"}, {"は", "ひ", "ふ", "へ", "ほ"}},
             {{"ま", "み", "む", "め", "も"}, {"や", "「", "ゆ", "」", "よ"}, {"ら", "り", "る", "れ", "ろ"}},
-            {{"^_^", "^_^", "^_^", "^_^", "^_^"}, {"わ", "を", "ん", "ー", "わ"}, {"、", "。", "？", "！", "、"}}
+            {null, {"わ", "を", "ん", "ー", null}, {"、", "。", "？", "！", null}}
     };
 
     private static final AtomicBoolean HOOKED = new AtomicBoolean(false);
@@ -665,7 +670,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {
                     kbdView.invalidate();
                 }
-                showNativePentagonBubble(kbdView, hit, 0);
+                showNativeFlowerGuide(kbdView, hit, 0);
                 return true;
             }
             return false;
@@ -682,7 +687,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             int dir = computeFlickDirection(dx, dy);
             if (dir != lastCompanionFlickDir) {
                 lastCompanionFlickDir = dir;
-                showNativePentagonBubble(kbdView, activeKey, dir);
+                showNativeFlowerGuide(kbdView, activeKey, dir);
             }
             return true;
         }
@@ -690,7 +695,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             pressedCompanionKey = null;
             lastCompanionFlickDir = -1;
-            hideFlickBubble();
+            hideFlickFlower();
             boolean doCommit = action == MotionEvent.ACTION_UP;
             try {
                 XposedHelpers.callMethod(activeKey, "onReleased", doCommit);
@@ -766,7 +771,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         if (ims == null) {
             return;
         }
-        String text = (meta.flickChars != null && flickDir >= 0 && flickDir < meta.flickChars.length)
+        String text = (meta.flickChars != null && flickDir >= 0 && flickDir < meta.flickChars.length
+                && meta.flickChars[flickDir] != null)
                 ? meta.flickChars[flickDir]
                 : meta.commitText;
         InputConnection ic = ims.getCurrentInputConnection();
@@ -775,10 +781,18 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         }
     }
 
-    private void showNativePentagonBubble(View kbdView, Object key, int dir) {
+    /**
+     * Renders Simeji's exact 4-petal green flower flick guide around the pressed key:
+     * - When dir == 0 (holding center): shows all valid directional petals (left/up/right/down)
+     *   pointing inward toward the pressed key, matching Simeji's native flower guide.
+     * - When dir == 1..4 (flicked to a petal): shows ONLY the active petal highlighted.
+     * - Keys without flick (e.g. digits 1..9) show no flower at all (matching native Simeji).
+     */
+    private void showNativeFlowerGuide(View kbdView, Object key, int dir) {
         CompanionKeyMeta meta = COMPANION_KEYS.get(key);
         InputMethodService ims = activeImsRef.get();
-        if (meta == null || ims == null || ims.getWindow() == null) {
+        if (meta == null || meta.flickChars == null || ims == null || ims.getWindow() == null) {
+            hideFlickFlower();
             return;
         }
         View inputFrameView = ims.getWindow().findViewById(android.R.id.inputArea);
@@ -786,64 +800,41 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             return;
         }
         FrameLayout inputFrame = (FrameLayout) inputFrameView;
-        String text = (meta.flickChars != null && dir >= 0 && dir < meta.flickChars.length)
-                ? meta.flickChars[dir]
-                : meta.commitText;
-        if (text == null || text.isEmpty()) {
-            return;
-        }
 
-        int bubbleW = dpToPx(ims, 66);
-        int bubbleH = dpToPx(ims, 64);
-
-        TextView bubble = inputFrame.findViewWithTag(FLICK_BUBBLE_TAG);
-        if (bubble == null) {
-            bubble = new TextView(ims);
-            bubble.setTag(FLICK_BUBBLE_TAG);
-            bubble.setTextColor(Color.WHITE);
-            bubble.setTextSize(22f);
-            bubble.setTypeface(Typeface.DEFAULT_BOLD);
-            bubble.setGravity(Gravity.CENTER);
-            bubble.setPadding(0, 0, 0, dpToPx(ims, 8));
-            bubble.setBackground(new PentagonBubbleDrawable(Color.parseColor("#7CB342"), dpToPx(ims, 8)));
-            bubble.setElevation(dpToPx(ims, 8));
-            inputFrame.addView(bubble, new FrameLayout.LayoutParams(
-                    bubbleW, bubbleH, Gravity.TOP | Gravity.START));
+        FlickFlowerOverlay overlay = inputFrame.findViewWithTag(FLICK_FLOWER_TAG);
+        if (overlay == null) {
+            overlay = new FlickFlowerOverlay(ims);
+            overlay.setTag(FLICK_FLOWER_TAG);
+            inputFrame.addView(overlay, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
         }
-        bubble.setText(text);
-        bubble.setVisibility(View.VISIBLE);
 
         int[] kbdLoc = new int[2];
         int[] frameLoc = new int[2];
         kbdView.getLocationInWindow(kbdLoc);
         inputFrame.getLocationInWindow(frameLoc);
 
-        int kx = XposedHelpers.getIntField(key, "x");
-        int ky = XposedHelpers.getIntField(key, "y");
+        int kx = (kbdLoc[0] - frameLoc[0]) + kbdView.getPaddingLeft() + XposedHelpers.getIntField(key, "x");
+        int ky = (kbdLoc[1] - frameLoc[1]) + kbdView.getPaddingTop() + XposedHelpers.getIntField(key, "y");
         int kw = XposedHelpers.getIntField(key, "width");
-        int shift = dpToPx(ims, 14);
-        int dxOff = (dir == 1) ? -shift : ((dir == 3) ? shift : 0);
-        int dyOff = (dir == 2) ? -shift : ((dir == 4) ? shift : 0);
+        int kh = XposedHelpers.getIntField(key, "height");
 
-        int bx = (kbdLoc[0] - frameLoc[0]) + kbdView.getPaddingLeft() + kx + (kw - bubbleW) / 2 + dxOff;
-        int by = (kbdLoc[1] - frameLoc[1]) + kbdView.getPaddingTop() + ky - bubbleH + dpToPx(ims, 6) + dyOff;
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bubble.getLayoutParams();
-        lp.leftMargin = Math.max(0, bx);
-        lp.topMargin = Math.max(0, by);
-        bubble.setLayoutParams(lp);
-        bubble.bringToFront();
+        overlay.update(kx, ky, kw, kh, meta.flickChars, dir);
+        overlay.setVisibility(View.VISIBLE);
+        overlay.bringToFront();
     }
 
-    private void hideFlickBubble() {
+    private void hideFlickFlower() {
         InputMethodService ims = activeImsRef.get();
         if (ims == null || ims.getWindow() == null) {
             return;
         }
         View inputFrameView = ims.getWindow().findViewById(android.R.id.inputArea);
         if (inputFrameView instanceof FrameLayout) {
-            View bubble = inputFrameView.findViewWithTag(FLICK_BUBBLE_TAG);
-            if (bubble != null) {
-                bubble.setVisibility(View.GONE);
+            View overlay = inputFrameView.findViewWithTag(FLICK_FLOWER_TAG);
+            if (overlay != null) {
+                overlay.setVisibility(View.GONE);
             }
         }
     }
@@ -869,7 +860,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         View simejiInputView = null;
         for (int i = 0; i < inputFrame.getChildCount(); i++) {
             View child = inputFrame.getChildAt(i);
-            if (!FLICK_BUBBLE_TAG.equals(child.getTag())) {
+            if (!FLICK_FLOWER_TAG.equals(child.getTag())) {
                 simejiInputView = child;
                 break;
             }
@@ -1012,56 +1003,136 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         XposedBridge.log(TAG + msg);
     }
 
-    private static final class PentagonBubbleDrawable extends Drawable {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /**
+     * Full-frame non-intercepting overlay that draws Simeji's exact 4-petal green flower flick guide
+     * (left/up/right/down pentagon petals pointing inward toward the pressed key).
+     */
+    private final class FlickFlowerOverlay extends View {
+        private final Paint petalPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint activePetalPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
-        private final float radius;
 
-        PentagonBubbleDrawable(int color, float radius) {
-            paint.setColor(color);
-            paint.setStyle(Paint.Style.FILL);
-            this.radius = radius;
+        private int kx, ky, kw, kh;
+        private String[] flickChars;
+        private int activeDir;
+
+        FlickFlowerOverlay(Context context) {
+            super(context);
+            petalPaint.setColor(Color.parseColor("#8BC34A"));
+            petalPaint.setStyle(Paint.Style.FILL);
+            activePetalPaint.setColor(Color.parseColor("#7CB342"));
+            activePetalPaint.setStyle(Paint.Style.FILL);
+            textPaint.setColor(Color.WHITE);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTextSize(dpToPx(context, 18));
+        }
+
+        void update(int kx, int ky, int kw, int kh, String[] flickChars, int activeDir) {
+            this.kx = kx;
+            this.ky = ky;
+            this.kw = kw;
+            this.kh = kh;
+            this.flickChars = flickChars;
+            this.activeDir = activeDir;
+            invalidate();
         }
 
         @Override
-        public void draw(Canvas canvas) {
-            Rect b = getBounds();
-            float w = b.width();
-            float h = b.height();
-            float tipH = h * 0.20f;
-            float boxH = h - tipH;
-            float r = Math.min(radius, Math.min(w, boxH) * 0.3f);
+        protected void onDraw(Canvas canvas) {
+            if (flickChars == null || kw <= 0 || kh <= 0) {
+                return;
+            }
+            float r = dpToPx(getContext(), 7);
+            float tip = Math.min(kw, kh) * 0.18f;
 
+            // dir: 1=left, 2=up, 3=right, 4=down
+            for (int d = 1; d <= 4; d++) {
+                if (d >= flickChars.length || flickChars[d] == null || flickChars[d].isEmpty()) {
+                    continue;
+                }
+                if (activeDir != 0 && activeDir != d) {
+                    continue;
+                }
+                Paint p = (activeDir == d) ? activePetalPaint : petalPaint;
+                drawPetal(canvas, d, flickChars[d], r, tip, p);
+            }
+        }
+
+        private void drawPetal(Canvas canvas, int dir, String label, float r, float tip, Paint paint) {
+            float left, top, right, bottom;
+            float textCx, textCy;
             path.reset();
-            path.moveTo(r, 0);
-            path.lineTo(w - r, 0);
-            path.quadTo(w, 0, w, r);
-            path.lineTo(w, boxH - r);
-            path.quadTo(w, boxH, w - r, boxH);
-            path.lineTo(w * 0.65f, boxH);
-            path.lineTo(w * 0.5f, h);
-            path.lineTo(w * 0.35f, boxH);
-            path.lineTo(r, boxH);
-            path.quadTo(0, boxH, 0, boxH - r);
-            path.lineTo(0, r);
-            path.quadTo(0, 0, r, 0);
+
+            if (dir == 1) { // LEFT petal pointing right into key
+                left = kx - kw;
+                right = kx + tip * 0.5f;
+                top = ky;
+                bottom = ky + kh;
+                float boxR = right - tip;
+                path.moveTo(left + r, top);
+                path.lineTo(boxR, top);
+                path.lineTo(right, (top + bottom) * 0.5f);
+                path.lineTo(boxR, bottom);
+                path.lineTo(left + r, bottom);
+                path.quadTo(left, bottom, left, bottom - r);
+                path.lineTo(left, top + r);
+                path.quadTo(left, top, left + r, top);
+                textCx = (left + boxR) * 0.5f;
+                textCy = (top + bottom) * 0.5f;
+            } else if (dir == 3) { // RIGHT petal pointing left into key
+                left = kx + kw - tip * 0.5f;
+                right = kx + kw * 2;
+                top = ky;
+                bottom = ky + kh;
+                float boxL = left + tip;
+                path.moveTo(right - r, top);
+                path.quadTo(right, top, right, top + r);
+                path.lineTo(right, bottom - r);
+                path.quadTo(right, bottom, right - r, bottom);
+                path.lineTo(boxL, bottom);
+                path.lineTo(left, (top + bottom) * 0.5f);
+                path.lineTo(boxL, top);
+                textCx = (boxL + right) * 0.5f;
+                textCy = (top + bottom) * 0.5f;
+            } else if (dir == 2) { // TOP petal pointing down into key
+                left = kx;
+                right = kx + kw;
+                top = ky - kh;
+                bottom = ky + tip * 0.5f;
+                float boxB = bottom - tip;
+                path.moveTo(left + r, top);
+                path.lineTo(right - r, top);
+                path.quadTo(right, top, right, top + r);
+                path.lineTo(right, boxB);
+                path.lineTo((left + right) * 0.5f, bottom);
+                path.lineTo(left, boxB);
+                path.lineTo(left, top + r);
+                path.quadTo(left, top, left + r, top);
+                textCx = (left + right) * 0.5f;
+                textCy = (top + boxB) * 0.5f;
+            } else { // BOTTOM petal pointing up into key
+                left = kx;
+                right = kx + kw;
+                top = ky + kh - tip * 0.5f;
+                bottom = ky + kh * 2;
+                float boxT = top + tip;
+                path.moveTo((left + right) * 0.5f, top);
+                path.lineTo(right, boxT);
+                path.lineTo(right, bottom - r);
+                path.quadTo(right, bottom, right - r, bottom);
+                path.lineTo(left + r, bottom);
+                path.quadTo(left, bottom, left, bottom - r);
+                path.lineTo(left, boxT);
+                textCx = (left + right) * 0.5f;
+                textCy = (boxT + bottom) * 0.5f;
+            }
             path.close();
             canvas.drawPath(path, paint);
-        }
 
-        @Override
-        public void setAlpha(int alpha) {
-            paint.setAlpha(alpha);
-        }
-
-        @Override
-        public void setColorFilter(ColorFilter colorFilter) {
-            paint.setColorFilter(colorFilter);
-        }
-
-        @Override
-        public int getOpacity() {
-            return PixelFormat.TRANSLUCENT;
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            float baseline = textCy - (fm.ascent + fm.descent) * 0.5f;
+            canvas.drawText(label, textCx, baseline, textPaint);
         }
     }
 
