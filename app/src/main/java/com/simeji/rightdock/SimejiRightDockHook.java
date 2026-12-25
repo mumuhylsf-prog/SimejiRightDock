@@ -13,8 +13,6 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.HapticFeedbackConstants;
@@ -137,8 +135,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private static volatile float companionDownX = 0f;
     private static volatile float companionDownY = 0f;
     private static volatile int lastCompanionFlickDir = -1;
-    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static volatile Runnable pendingFlowerRunnable = null;
+    private static volatile WeakReference<View> pendingFlowerViewRef = new WeakReference<>(null);
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -155,7 +153,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
         kanaOnRight = config.defaultKanaOnRight;
         swapInitialized = true;
 
-        log("Loaded v4.0.0 (100% native Simeji components) in package: " + lpparam.packageName);
+        log("Loaded v4.0.2 (100% native Simeji components) in package: " + lpparam.packageName);
 
         hookActivityLifecycle();
         hookInputMethodService();
@@ -326,7 +324,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        log("Hooked SimejiKeyboardView (v4.0.0: 100% native Simeji flick & input).");
+        log("Hooked SimejiKeyboardView (v4.0.2: 100% native Simeji flick & input).");
     }
 
     private void hookPaintTextSize() {
@@ -651,7 +649,7 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             Object hit = findCompanionKeyAt(kbdView, x, y);
             if (hit != null) {
                 cancelPendingFlower();
-                dismissNativeSimejiFlower(kbdView);
+                dismissNativeSimejiFlower(kbdView, false);
                 pressedCompanionKey = hit;
                 nativeFlowerShown = false;
                 companionDownX = ev.getX();
@@ -676,11 +674,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                 final Object targetKey = hit;
                 Runnable showTask = () -> {
                     if (pressedCompanionKey == targetKey && !nativeFlowerShown) {
-                        showNativeSimejiFlower(kbdView, targetKey, cl);
+                        showNativeSimejiFlower(kbdView, targetKey, cl, 0);
                     }
                 };
                 pendingFlowerRunnable = showTask;
-                MAIN_HANDLER.postDelayed(showTask, 170);
+                pendingFlowerViewRef = new WeakReference<>(kbdView);
+                kbdView.postDelayed(showTask, 170);
                 return true;
             }
             return false;
@@ -697,9 +696,9 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             int dir = computeFlickDirection(dx, dy);
             if (dir != 0 && !nativeFlowerShown) {
                 cancelPendingFlower();
-                showNativeSimejiFlower(kbdView, activeKey, cl);
-            }
-            if (nativeFlowerShown && dir != lastCompanionFlickDir) {
+                showNativeSimejiFlower(kbdView, activeKey, cl, dir);
+                lastCompanionFlickDir = dir;
+            } else if (nativeFlowerShown && dir != lastCompanionFlickDir) {
                 lastCompanionFlickDir = dir;
                 updateNativeSimejiFlowerDirection(kbdView, dir);
             }
@@ -708,10 +707,12 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             cancelPendingFlower();
+            int finalDir = lastCompanionFlickDir;
             pressedCompanionKey = null;
             lastCompanionFlickDir = -1;
             if (nativeFlowerShown) {
-                dismissNativeSimejiFlower(kbdView);
+                boolean playDismissAnim = (action == MotionEvent.ACTION_UP && finalDir > 0);
+                dismissNativeSimejiFlower(kbdView, playDismissAnim);
             }
 
             boolean doCommit = action == MotionEvent.ACTION_UP;
@@ -740,26 +741,33 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     private void cancelPendingFlower() {
         Runnable r = pendingFlowerRunnable;
         pendingFlowerRunnable = null;
-        if (r != null) {
-            MAIN_HANDLER.removeCallbacks(r);
+        View v = pendingFlowerViewRef.get();
+        if (r != null && v != null) {
+            v.removeCallbacks(r);
         }
     }
 
-    private void showNativeSimejiFlower(View kbdView, Object key, ClassLoader cl) {
+    private void showNativeSimejiFlower(View kbdView, Object key, ClassLoader cl, int initialDir) {
         activeNativePetals = null;
         CompanionKeyMeta meta = COMPANION_KEYS.get(key);
         if (meta == null || meta.flickChars == null) {
             return;
         }
         try {
-            Object petalsArr = buildNativePetalsFromSkin(kbdView, meta.flickChars, cl);
+            Object petalsArr = buildNativePetalsFromSkin(kbdView, key, meta.flickChars, cl);
             if (petalsArr == null) {
                 return;
             }
             activeNativePetals = petalsArr;
             nativeFlowerShown = true;
-            // Anchor native DrawingPreviewPlacerView to this exact companion key
             XposedHelpers.callMethod(kbdView, "V", key);
+            if (initialDir > 0 && initialDir < Array.getLength(petalsArr)) {
+                Object petal = Array.get(petalsArr, initialDir);
+                if (petal != null) {
+                    XposedHelpers.callMethod(kbdView, "d1", petal, true);
+                    return;
+                }
+            }
             XposedHelpers.callMethod(kbdView, "c1", petalsArr, true);
         } catch (Throwable t) {
             nativeFlowerShown = false;
@@ -787,25 +795,27 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Dismisses Simeji's native flower popup with its own native dismiss animation (W0 / V0 / P / removePreview).
+     * Dismisses Simeji's native flower popup.
+     * - When animated=true (single flick petal active on ACTION_UP), calls W0(true) ONLY so
+     *   KeyPreviewChoreographer.dismissCurrentFlick() plays Simeji's native fade/shrink animation.
+     * - When animated=false (all 5 petals open or cancel), calls V0() to hide all petals cleanly.
      */
-    private void dismissNativeSimejiFlower(View kbdView) {
+    private void dismissNativeSimejiFlower(View kbdView, boolean animated) {
         activeNativePetals = null;
         nativeFlowerShown = false;
-        try {
-            XposedHelpers.callMethod(kbdView, "W0", true);
-        } catch (Throwable ignored) {
-        }
-        try {
-            XposedHelpers.callMethod(kbdView, "X0", true);
-        } catch (Throwable ignored) {
+        if (animated) {
+            try {
+                XposedHelpers.callMethod(kbdView, "W0", true);
+                return;
+            } catch (Throwable ignored) {
+            }
         }
         try {
             XposedHelpers.callMethod(kbdView, "V0");
         } catch (Throwable ignored) {
         }
         try {
-            XposedHelpers.callMethod(kbdView, "f1");
+            XposedHelpers.callMethod(kbdView, "W0", true);
         } catch (Throwable ignored) {
         }
         try {
@@ -815,15 +825,19 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Builds a native a$a[5] array by cloning Simeji's own skin-themed a$a Drawables
-     * from kbdView.g2 (or E2/G2), setting only the character/label for each direction.
+     * Builds a native a$a[5] array by cloning Simeji's own skin-themed a$a Drawables from kbdView.g2,
+     * rigidly translating each petal's (a, b) coordinates from its template native key to compKey.
      */
-    private Object buildNativePetalsFromSkin(View kbdView, String[] flickChars, ClassLoader cl) {
+    private Object buildNativePetalsFromSkin(View kbdView, Object compKey, String[] flickChars, ClassLoader cl) {
         try {
             Object templateRow = findTemplatePetalRow(kbdView);
             if (templateRow == null) {
                 return null;
             }
+            int[] delta = computePetalTranslationDelta(kbdView, templateRow, compKey);
+            int deltaX = delta[0];
+            int deltaY = delta[1];
+
             Class<?> petalCls = XposedHelpers.findClass(CLS_FLICK_PETAL, cl);
             Constructor<?> ctor = petalCls.getDeclaredConstructor(
                     int.class, int.class, int.class, Drawable.class, String.class, boolean.class);
@@ -839,8 +853,8 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
                     Array.set(result, i, null);
                     continue;
                 }
-                int fa = XposedHelpers.getIntField(tmpl, "a");
-                int fb = XposedHelpers.getIntField(tmpl, "b");
+                int fa = XposedHelpers.getIntField(tmpl, "a") + deltaX;
+                int fb = XposedHelpers.getIntField(tmpl, "b") + deltaY;
                 int fc = XposedHelpers.getIntField(tmpl, "c");
                 Drawable fi = (Drawable) XposedHelpers.getObjectField(tmpl, "i");
                 boolean fg = XposedHelpers.getBooleanField(tmpl, "g");
@@ -857,6 +871,85 @@ public class SimejiRightDockHook implements IXposedHookLoadPackage {
             log("buildNativePetalsFromSkin error: " + t);
             return null;
         }
+    }
+
+    /**
+     * Finds the native key in mKeys[0..19] that owns templateRow and returns
+     * (compKey.x - refKey.x, compKey.y - refKey.y) so every petal translates with zero pixel error.
+     */
+    private int[] computePetalTranslationDelta(View kbdView, Object templateRow, Object compKey) {
+        try {
+            int anchorX = Integer.MIN_VALUE;
+            int anchorY = Integer.MIN_VALUE;
+            Object p0 = Array.get(templateRow, 0);
+            if (p0 != null) {
+                anchorX = XposedHelpers.getIntField(p0, "a");
+                anchorY = XposedHelpers.getIntField(p0, "b");
+            } else {
+                Object p1 = Array.getLength(templateRow) > 1 ? Array.get(templateRow, 1) : null;
+                Object p3 = Array.getLength(templateRow) > 3 ? Array.get(templateRow, 3) : null;
+                if (p1 != null && p3 != null) {
+                    anchorX = (XposedHelpers.getIntField(p1, "a") + XposedHelpers.getIntField(p3, "a")) / 2;
+                    anchorY = (XposedHelpers.getIntField(p1, "b") + XposedHelpers.getIntField(p3, "b")) / 2;
+                }
+            }
+            if (anchorX == Integer.MIN_VALUE) {
+                return new int[]{0, 0};
+            }
+
+            Object[] keys = (Object[]) XposedHelpers.callMethod(kbdView, "getKeys");
+            if (keys == null || keys.length == 0) {
+                return new int[]{0, 0};
+            }
+            int nativeCount = Math.min(20, keys.length);
+            Object refKey = null;
+
+            // First pass: exact bounding-box hit (works whether (a,b) is top-left or center!)
+            for (int i = 0; i < nativeCount; i++) {
+                Object k = keys[i];
+                if (k == null) {
+                    continue;
+                }
+                int kx = XposedHelpers.getIntField(k, "x");
+                int ky = XposedHelpers.getIntField(k, "y");
+                int kw = XposedHelpers.getIntField(k, "width");
+                int kh = XposedHelpers.getIntField(k, "height");
+                if (anchorX >= kx - 12 && anchorX < kx + kw - 12 && anchorY >= ky - 12 && anchorY < ky + kh - 12) {
+                    refKey = k;
+                    break;
+                }
+            }
+
+            // Fallback: nearest native key center
+            if (refKey == null) {
+                long bestDist = Long.MAX_VALUE;
+                for (int i = 0; i < nativeCount; i++) {
+                    Object k = keys[i];
+                    if (k == null) {
+                        continue;
+                    }
+                    int cx = XposedHelpers.getIntField(k, "x") + XposedHelpers.getIntField(k, "width") / 2;
+                    int cy = XposedHelpers.getIntField(k, "y") + XposedHelpers.getIntField(k, "height") / 2;
+                    long dx = (long) anchorX - cx;
+                    long dy = (long) anchorY - cy;
+                    long dist = dx * dx + dy * dy;
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        refKey = k;
+                    }
+                }
+            }
+
+            if (refKey != null) {
+                int compX = XposedHelpers.getIntField(compKey, "x");
+                int compY = XposedHelpers.getIntField(compKey, "y");
+                int refX = XposedHelpers.getIntField(refKey, "x");
+                int refY = XposedHelpers.getIntField(refKey, "y");
+                return new int[]{compX - refX, compY - refY};
+            }
+        } catch (Throwable ignored) {
+        }
+        return new int[]{0, 0};
     }
 
     private Object findTemplatePetalRow(View kbdView) {
